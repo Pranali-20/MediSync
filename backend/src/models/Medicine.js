@@ -72,6 +72,19 @@ const medicineSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    scheduleType: {
+      type: String,
+      enum: ['General', 'Schedule H', 'Schedule H1', 'Schedule X'],
+      default: 'General',
+    },
+    packSize: {
+      type: Number,
+      default: 10,
+    },
+    gstRate: {
+      type: Number,
+      default: 12,
+    },
     barcode: {
       type: String,
       default: '',

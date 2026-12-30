@@ -334,7 +334,16 @@ const importDistributorBill = async (req, res, next) => {
       );
     }
 
-    const supplier = supplierId ? await Supplier.findOne({ _id: supplierId, pharmacy: req.pharmacyId }) : null;
+    let activePharmacyId = req.pharmacyId;
+    if (!activePharmacyId) {
+      const Pharmacy = require('../models/Pharmacy');
+      const defaultPharmacy = await Pharmacy.findOne();
+      if (defaultPharmacy) {
+        activePharmacyId = defaultPharmacy._id;
+      }
+    }
+
+    const supplier = supplierId ? await Supplier.findOne({ _id: supplierId, pharmacy: activePharmacyId }) : null;
     if (supplierId && !supplier) {
       return errorResponse(res, 'Supplier not found.', 404);
     }
@@ -351,8 +360,11 @@ const importDistributorBill = async (req, res, next) => {
       const genericName = cleanMedicineName(String(item.genericName || '').trim()) || medicineName;
       const manufacturer = item.manufacturer || extracted.manufacturer || 'Authorized Supplier';
       const qty = Math.max(1, Number(item.quantity || item.qty || 1));
-      const purchasePrice = Number(item.purchasePrice || item.unitPrice || item.price || 10);
-      const sellingPrice = Number(item.sellingPrice || item.mrp || Number((purchasePrice * 1.25).toFixed(2)));
+      const purchasePrice = Math.max(0.01, Number(item.purchasePrice || item.unitPrice || item.price || 10));
+      let sellingPrice = Number(item.sellingPrice || item.mrp || 0);
+      if (!sellingPrice || sellingPrice <= purchasePrice || sellingPrice > purchasePrice * 4) {
+        sellingPrice = Number((purchasePrice * 1.25).toFixed(2));
+      }
 
       // Fallback clean batch number if omitted in bill
       const currentYear = new Date().getFullYear();
@@ -370,7 +382,7 @@ const importDistributorBill = async (req, res, next) => {
       }
 
       let medicine = await Medicine.findOne({
-        pharmacy: req.pharmacyId,
+        pharmacy: activePharmacyId,
         $or: [
           { name: { $regex: `^${medicineName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } },
           { name: { $regex: `^${rawMedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } },
@@ -380,7 +392,7 @@ const importDistributorBill = async (req, res, next) => {
 
       if (!medicine) {
         medicine = await Medicine.create({
-          pharmacy: req.pharmacyId,
+          pharmacy: activePharmacyId,
           name: medicineName,
           genericName: genericName || medicineName,
           brand: item.brand || '',
@@ -414,7 +426,7 @@ const importDistributorBill = async (req, res, next) => {
       const manufacturingDateValue = item.manufacturingDate || item.manufacturedOn || new Date().toISOString().slice(0, 10);
 
       let batch = await Batch.findOne({
-        pharmacy: req.pharmacyId,
+        pharmacy: activePharmacyId,
         medicine: medicine._id,
         batchNumber: batchNumber,
       });
@@ -436,7 +448,7 @@ const importDistributorBill = async (req, res, next) => {
         updatedCount += 1;
       } else {
         batch = await Batch.create({
-          pharmacy: req.pharmacyId,
+          pharmacy: activePharmacyId,
           medicine: medicine._id,
           batchNumber,
           quantity: qty,
@@ -461,7 +473,7 @@ const importDistributorBill = async (req, res, next) => {
       totalValue += receivedValue;
 
       await inventoryService.recordTransaction({
-        pharmacyId: req.pharmacyId,
+        pharmacyId: activePharmacyId,
         medicineId: medicine._id,
         medicineName: medicine.name,
         batchId: batch._id,
@@ -503,10 +515,10 @@ const importDistributorBill = async (req, res, next) => {
     }
 
     await auditService.log({
-      pharmacyId: req.pharmacyId,
+      pharmacyId: activePharmacyId,
       userId: req.userId,
-      userName: req.user.name,
-      userRole: req.user.role,
+      userName: req.user ? req.user.name : 'Pharmacist',
+      userRole: req.user ? req.user.role : 'Pharmacist',
       action: 'DISTRIBUTOR_BILL_IMPORTED',
       entity: 'PurchaseOrder',
       description: `Imported distributor bill ${invoiceReference} for ${addedItems.length} medicines (₹${totalValue.toFixed(2)})`,

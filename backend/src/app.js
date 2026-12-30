@@ -29,11 +29,15 @@ const app = express();
 app.use(helmet());
 
 // CORS configuration
-const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:3000,http://localhost:5173').split(',');
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:3000,http://localhost:5173')
+  .split(',')
+  .map((o) => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin) || process.env.NODE_ENV === 'development') {
+      const normalizedOrigin = origin ? origin.replace(/\/$/, '') : origin;
+      if (!normalizedOrigin || allowedOrigins.includes(normalizedOrigin) || process.env.NODE_ENV === 'development') {
         callback(null, true);
       } else {
         callback(new Error('CORS origin not allowed.'));

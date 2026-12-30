@@ -29,12 +29,25 @@ const saleItemSchema = new mongoose.Schema({
   quantity: {
     type: Number,
     required: true,
-    min: 1,
+    min: 0.01,
   },
   quantityReturned: {
     type: Number,
     default: 0,
     min: 0,
+  },
+  dispenseUnit: {
+    type: String,
+    enum: ['STRIP', 'TABLET'],
+    default: 'STRIP',
+  },
+  packSize: {
+    type: Number,
+    default: 10,
+  },
+  looseQuantity: {
+    type: Number,
+    default: 0,
   },
   unitPrice: {
     type: Number,
@@ -167,7 +180,7 @@ const saleSchema = new mongoose.Schema(
     },
     paymentMethod: {
       type: String,
-      enum: ['Cash', 'Card', 'UPI', 'Insurance'],
+      enum: ['Cash', 'Card', 'UPI', 'Insurance', 'Credit', 'Credit / Khata'],
       default: 'UPI',
     },
     status: {
@@ -185,6 +198,11 @@ const saleSchema = new mongoose.Schema(
     pharmacistName: {
       type: String,
       default: 'Pharmacist',
+    },
+    taxMode: {
+      type: String,
+      enum: ['inclusive', 'exclusive'],
+      default: 'inclusive',
     },
   },
   {

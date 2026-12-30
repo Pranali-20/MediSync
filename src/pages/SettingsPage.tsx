@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Save,
   CheckCircle2,
@@ -16,7 +17,16 @@ import {
   ShieldCheck,
   X,
   AlertCircle,
+  MessageCircle,
+  Copy,
+  Check,
+  Clock,
+  Truck,
+  ExternalLink,
+  Download,
+  Upload,
 } from 'lucide-react';
+import { exportFullBackupJson, restoreFullBackupJson } from '../utils/erpStore';
 import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
 import { Button } from '../components/common/Button';
@@ -30,8 +40,25 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api'
 export const SettingsPage: React.FC = () => {
   const { user, pharmacy, pharmacyType, updatePharmacyType, token, refreshUser } = useAuth();
   const { settings, updateSettings } = useApp();
+  const [searchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState<'general' | 'team' | 'audit'>('general');
+  const initialTab = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<'general' | 'digital' | 'team' | 'audit' | 'backup'>(
+    initialTab === 'digital' || initialTab === 'team' || initialTab === 'audit' || initialTab === 'backup'
+      ? initialTab
+      : 'general'
+  );
+  const [backupMessage, setBackupMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [storeHours, setStoreHours] = useState('08:30 AM – 10:00 PM (Mon–Sun)');
+  const [deliveryRadius, setDeliveryRadius] = useState('5 km Home Delivery');
+  const [copiedCard, setCopiedCard] = useState(false);
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'digital' || t === 'team' || t === 'audit' || t === 'general') {
+      setActiveTab(t);
+    }
+  }, [searchParams]);
 
   // General Settings State
   const [currentType, setCurrentType] = useState<PharmacyType>(pharmacyType || 'retail');
@@ -208,26 +235,282 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-brand-border gap-6 text-xs font-semibold">
+      <div className="flex border-b border-brand-border gap-6 text-xs font-semibold overflow-x-auto">
         <button
           onClick={() => setActiveTab('general')}
-          className={`pb-2.5 transition-colors border-b-2 ${activeTab === 'general' ? 'border-pharmagreen-600 text-pharmagreen-700' : 'border-transparent text-brand-muted hover:text-brand-text'}`}
+          className={`pb-2.5 whitespace-nowrap transition-colors border-b-2 ${activeTab === 'general' ? 'border-pharmagreen-600 text-pharmagreen-700' : 'border-transparent text-brand-muted hover:text-brand-text'}`}
         >
           General & Operating Mode
         </button>
         <button
+          onClick={() => setActiveTab('digital')}
+          className={`pb-2.5 whitespace-nowrap transition-colors border-b-2 ${activeTab === 'digital' ? 'border-pharmagreen-600 text-pharmagreen-700' : 'border-transparent text-brand-muted hover:text-brand-text'}`}
+        >
+          Digital Store Card
+        </button>
+        <button
           onClick={() => setActiveTab('team')}
-          className={`pb-2.5 transition-colors border-b-2 ${activeTab === 'team' ? 'border-pharmagreen-600 text-pharmagreen-700' : 'border-transparent text-brand-muted hover:text-brand-text'}`}
+          className={`pb-2.5 whitespace-nowrap transition-colors border-b-2 ${activeTab === 'team' ? 'border-pharmagreen-600 text-pharmagreen-700' : 'border-transparent text-brand-muted hover:text-brand-text'}`}
         >
           Team & Access Roles ({teamUsers.length})
         </button>
         <button
           onClick={() => setActiveTab('audit')}
-          className={`pb-2.5 transition-colors border-b-2 ${activeTab === 'audit' ? 'border-pharmagreen-600 text-pharmagreen-700' : 'border-transparent text-brand-muted hover:text-brand-text'}`}
+          className={`pb-2.5 whitespace-nowrap transition-colors border-b-2 ${activeTab === 'audit' ? 'border-pharmagreen-600 text-pharmagreen-700' : 'border-transparent text-brand-muted hover:text-brand-text'}`}
         >
           System Audit Trail ({auditLogs.length})
         </button>
+        <button
+          onClick={() => setActiveTab('backup')}
+          className={`pb-2.5 whitespace-nowrap transition-colors border-b-2 ${activeTab === 'backup' ? 'border-pharmagreen-600 text-pharmagreen-700' : 'border-transparent text-brand-muted hover:text-brand-text'}`}
+        >
+          Backup &amp; Restore
+        </button>
       </div>
+
+      {/* TAB: BACKUP & RESTORE (MODULE 06 ADMINISTRATION) */}
+      {activeTab === 'backup' && (
+        <div className="space-y-4">
+          {backupMessage && (
+            <div className={`p-3 rounded-sm border text-xs font-semibold ${backupMessage.type === 'success' ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-red-50 border-red-300 text-red-800'}`}>
+              {backupMessage.text}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Card title="Download Full Backup (JSON)" subtitle="Includes medicines, batches, suppliers, sales, Khata, vouchers, bank entries, stock transfers & settings.">
+              <div className="space-y-3 text-xs">
+                <p className="text-slate-600 leading-relaxed">
+                  Keep a safe offline copy of your entire pharmacy database on your computer or Google Drive before updating or moving machines.
+                </p>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={<Download className="w-4 h-4" />}
+                  onClick={() => {
+                    const json = exportFullBackupJson();
+                    const blob = new Blob([json], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `medisync-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                    setBackupMessage({ type: 'success', text: 'Full JSON backup downloaded successfully.' });
+                  }}
+                >
+                  Download Backup File
+                </Button>
+              </div>
+            </Card>
+
+            <Card title="Restore from Backup File" subtitle="Re-import a previously saved MediSync JSON backup file.">
+              <div className="space-y-3 text-xs">
+                <p className="text-slate-600 leading-relaxed">
+                  Restoring overwrites local workspace records with the selected backup. Refresh the page after restoring to reload all modules.
+                </p>
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-sm bg-white border border-[#9FB3C8] text-[#0F3D6E] hover:bg-[#EFF6FF] font-bold cursor-pointer">
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      try {
+                        const text = await file.text();
+                        const res = restoreFullBackupJson(text);
+                        setBackupMessage({
+                          type: 'success',
+                          text: `Restored ${res.restoredKeys} data store(s) from "${file.name}". Please refresh the browser tab to apply.`,
+                        });
+                      } catch (err: any) {
+                        setBackupMessage({
+                          type: 'error',
+                          text: err?.message || 'Invalid backup file.',
+                        });
+                      } finally {
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                  <Upload className="w-4 h-4" />
+                  <span>Select Backup JSON &amp; Restore</span>
+                </label>
+              </div>
+            </Card>
+          </div>
+
+          {/* Role Privileges Matrix */}
+          <Card title="Role Privileges Matrix (06 · Administration)" subtitle="Module-level access rights across MediSync ERP" noPadding>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#E6EDF5] text-[#0F3D6E] font-bold text-[10px] uppercase border-b border-[#9FB3C8]">
+                  <tr>
+                    <th className="px-3 py-2">Module</th>
+                    <th className="px-3 py-2 text-center">Admin / Owner</th>
+                    <th className="px-3 py-2 text-center">Pharmacist</th>
+                    <th className="px-3 py-2 text-center">Staff</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {[
+                    ['01 · Purchase & Bill Import', 'Full Access', 'Full Access', 'View Only'],
+                    ['02 · Sales & Counter POS', 'Full Access', 'Full Access', 'Billing Only'],
+                    ['03 · Stocks, Godown & Expiry', 'Full Access', 'Full Access', 'View / Scan'],
+                    ['04 · Accounts, Bank & Statements', 'Full Access', 'View & Cash Tally', 'No Access'],
+                    ['05 · Reports & GST Exports', 'Full Access', 'Standard Reports', 'No Access'],
+                    ['06 · Users, Roles & Backup', 'Full Access', 'No Access', 'No Access'],
+                  ].map(([mod, adm, ph, st]) => (
+                    <tr key={mod}>
+                      <td className="px-3 py-2 font-semibold text-slate-900">{mod}</td>
+                      <td className="px-3 py-2 text-center font-bold text-emerald-700">{adm}</td>
+                      <td className="px-3 py-2 text-center text-blue-800">{ph}</td>
+                      <td className="px-3 py-2 text-center text-slate-600">{st}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB: SMARTCAREPLUS-STYLE DIGITAL PHARMACY PROFILE CARD */}
+      {activeTab === 'digital' && (() => {
+        const displayPhone = phone || user?.phone || '';
+        const digits = displayPhone.replace(/\D/g, '');
+        const waDigits = digits.length === 10 ? `91${digits}` : digits;
+        const waOrderUrl = waDigits
+          ? `https://wa.me/${waDigits}?text=${encodeURIComponent(`Hello ${pharmacyName || 'Pharmacy'}, I would like to order medicines / upload my prescription.`)}`
+          : `https://wa.me/?text=${encodeURIComponent(`Hello ${pharmacyName || 'Pharmacy'}, I would like to order medicines / upload my prescription.`)}`;
+        const shareText = [
+          `${pharmacyName || 'MediSync Pharmacy'} (${currentType.toUpperCase()})`,
+          tagline,
+          address ? `Address: ${address}` : '',
+          displayPhone ? `Call / WhatsApp: ${displayPhone}` : '',
+          `Hours: ${storeHours}`,
+          `Delivery: ${deliveryRadius}`,
+          licenseNumber ? `Drug License: ${licenseNumber}` : '',
+          gstin ? `GSTIN: ${gstin}` : '',
+          `Order on WhatsApp: ${waOrderUrl}`,
+        ].filter(Boolean).join('\n');
+
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Live Shareable Store Card Preview */}
+            <div className="bg-gradient-to-br from-pharmagreen-800 via-pharmagreen-700 to-emerald-600 text-white rounded-2xl p-6 shadow-xl space-y-5 relative overflow-hidden">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-bold uppercase tracking-wider">
+                    <ShieldCheck className="w-3 h-3" /> Verified {currentType} Pharmacy
+                  </span>
+                  <h2 className="text-xl font-bold mt-2 leading-tight">{pharmacyName || 'MediSync Pharmacy'}</h2>
+                  <p className="text-xs text-emerald-100 mt-1">{tagline || 'Smarter Pharmacy. Healthier Tomorrow.'}</p>
+                </div>
+                <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <Store className="w-6 h-6 text-white" />
+                </div>
+              </div>
+
+              <div className="space-y-2 text-xs text-emerald-50 border-t border-white/15 pt-4">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-emerald-200 shrink-0" />
+                  <span>{storeHours}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Truck className="w-4 h-4 text-emerald-200 shrink-0" />
+                  <span>{deliveryRadius}</span>
+                </div>
+                {address && (
+                  <div className="flex items-start gap-2">
+                    <MapPin className="w-4 h-4 text-emerald-200 shrink-0 mt-0.5" />
+                    <span>{address}</span>
+                  </div>
+                )}
+                {displayPhone && (
+                  <div className="flex items-center gap-2">
+                    <Phone className="w-4 h-4 text-emerald-200 shrink-0" />
+                    <span className="font-mono">{displayPhone}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2 text-[10px] font-mono text-emerald-100 pt-1">
+                {licenseNumber && <span className="px-2 py-0.5 rounded bg-black/20">DL: {licenseNumber}</span>}
+                {gstin && <span className="px-2 py-0.5 rounded bg-black/20">GSTIN: {gstin}</span>}
+              </div>
+
+              <div className="flex flex-wrap gap-2.5 pt-2">
+                <a
+                  href={waOrderUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-pharmagreen-900 font-bold text-xs hover:bg-emerald-50 transition-colors shadow-sm"
+                >
+                  <MessageCircle className="w-4 h-4 text-emerald-600" />
+                  WhatsApp Order Link
+                  <ExternalLink className="w-3 h-3 text-gray-400" />
+                </a>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(shareText);
+                      setCopiedCard(true);
+                      setTimeout(() => setCopiedCard(false), 2500);
+                    } catch {
+                      setFeedback({ type: 'error', text: 'Could not access clipboard. Select and copy manually.' });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/15 border border-white/25 text-white font-semibold text-xs hover:bg-white/25 transition-colors"
+                >
+                  {copiedCard ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  {copiedCard ? 'Copied!' : 'Copy Store Card'}
+                </button>
+              </div>
+            </div>
+
+            {/* Customize Storefront Card Fields */}
+            <div className="bg-white rounded-2xl border border-brand-border p-5 space-y-4 shadow-2xs">
+              <div>
+                <h3 className="text-sm font-bold text-gray-900">Customize Digital Pharmacy Card</h3>
+                <p className="text-xs text-brand-muted mt-0.5">
+                  Give customers a direct WhatsApp ordering & refill card (update name, phone, license, and GSTIN in General settings).
+                </p>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-700 mb-1">Store Operating Hours</label>
+                  <input
+                    type="text"
+                    value={storeHours}
+                    onChange={(e) => setStoreHours(e.target.value)}
+                    className="w-full bg-[#F8FAF9] border border-brand-border rounded-lg px-3 py-2 focus:outline-none focus:ring-1 focus:ring-pharmagreen-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-700 mb-1">Delivery Area / Radius</label>
+                  <input
+                    type="text"
+                    value={deliveryRadius}
+                    onChange={(e) => setDeliveryRadius(e.target.value)}
+                    className="w-full bg-[#F8FAF9] border border-brand-border rounded-lg px-3 py-2 focus:outline-none focus:ring-1 focus:ring-pharmagreen-500"
+                  />
+                </div>
+                <div className="p-3 rounded-xl bg-[#F8FAF9] border border-brand-border space-y-1 text-[11px] text-gray-600">
+                  <div className="font-semibold text-gray-800">Ready-to-share message preview:</div>
+                  <pre className="whitespace-pre-wrap font-sans text-[11px] text-gray-600 leading-relaxed">{shareText}</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* TAB 1: GENERAL & PHARMACY TYPE */}
       {activeTab === 'general' && (

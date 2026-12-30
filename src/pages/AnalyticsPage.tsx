@@ -9,6 +9,9 @@ import {
   Calendar,
   Layers,
   Sparkles,
+  Download,
+  FileSpreadsheet,
+  Stethoscope,
 } from 'lucide-react';
 import {
   AreaChart,
@@ -23,9 +26,16 @@ import { useApp } from '../context/AppContext';
 import { Card } from '../components/common/Card';
 import { StatCard } from '../components/common/StatCard';
 import { Button } from '../components/common/Button';
+import { useToast } from '../context/ToastContext';
+import {
+  exportSalesGstCsv,
+  exportInventoryValuationCsv,
+  exportDoctorSummaryCsv,
+} from '../utils/reportExporter';
 
 export const AnalyticsPage: React.FC = () => {
   const { medicines, bills } = useApp();
+  const { showToast } = useToast();
   const navigate = useNavigate();
   const [timeRange, setTimeRange] = useState<'Today' | '7 Days' | '30 Days' | '3 Months'>('7 Days');
 
@@ -63,6 +73,20 @@ export const AnalyticsPage: React.FC = () => {
     });
 
     return Object.values(itemMap).sort((a, b) => b.revenue - a.revenue);
+  }, [bills]);
+
+  // Doctor-wise sales summary (TradePlus-style reporting)
+  const doctorSummary = useMemo(() => {
+    const map: Record<string, { doctor: string; invoices: number; revenue: number }> = {};
+    bills.forEach((b) => {
+      const doctor = (b.doctorName || '').trim() || 'Walk-in / Self (No Rx)';
+      if (!map[doctor]) {
+        map[doctor] = { doctor, invoices: 0, revenue: 0 };
+      }
+      map[doctor].invoices += 1;
+      map[doctor].revenue += Number(b.totalAmount || 0);
+    });
+    return Object.values(map).sort((a, b) => b.revenue - a.revenue);
   }, [bills]);
 
   // Real sales chart points
@@ -136,6 +160,60 @@ export const AnalyticsPage: React.FC = () => {
         />
       </div>
 
+      {/* TradePlus-Style Reports & GST/Tally Export Center */}
+      <Card
+        title="Reports & Tally / GST Export Center"
+        subtitle="One-click CSV exports ready for Excel, accountants, and GST filing."
+      >
+        <div className="flex flex-wrap gap-2.5">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<FileSpreadsheet className="w-3.5 h-3.5 text-pharmagreen-700" />}
+            onClick={() => {
+              if (bills.length === 0) {
+                showToast('No Sales Data', 'Complete at least one sale before exporting the GST register.', 'warning');
+                return;
+              }
+              exportSalesGstCsv(bills);
+              showToast('Exported', `Sales & GST Register downloaded (${bills.length} bills).`, 'success');
+            }}
+          >
+            Sales & GST Register (CSV)
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<Download className="w-3.5 h-3.5 text-blue-700" />}
+            onClick={() => {
+              if (medicines.length === 0) {
+                showToast('No Inventory Data', 'Add medicines before exporting valuation.', 'warning');
+                return;
+              }
+              exportInventoryValuationCsv(medicines);
+              showToast('Exported', `Inventory Valuation downloaded (${medicines.length} items).`, 'success');
+            }}
+          >
+            Inventory Valuation (CSV)
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<Stethoscope className="w-3.5 h-3.5 text-purple-700" />}
+            onClick={() => {
+              if (bills.length === 0) {
+                showToast('No Sales Data', 'Doctor-wise summary needs recorded bills.', 'warning');
+                return;
+              }
+              exportDoctorSummaryCsv(bills);
+              showToast('Exported', 'Doctor-wise Sales Summary downloaded.', 'success');
+            }}
+          >
+            Doctor-Wise Summary (CSV)
+          </Button>
+        </div>
+      </Card>
+
       {/* Zero Data State if No Sales */}
       {bills.length === 0 ? (
         <Card className="p-10 text-center">
@@ -167,8 +245,8 @@ export const AnalyticsPage: React.FC = () => {
                 <AreaChart data={salesChartData} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
                   <defs>
                     <linearGradient id="salesGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#15803D" stopOpacity={0.25} />
-                      <stop offset="95%" stopColor="#15803D" stopOpacity={0.0} />
+                      <stop offset="5%" stopColor="#1D4ED8" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="#1D4ED8" stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#F1F5F2" />
@@ -186,7 +264,7 @@ export const AnalyticsPage: React.FC = () => {
                   <Area
                     type="monotone"
                     dataKey="sales"
-                    stroke="#15803D"
+                    stroke="#0F3D6E"
                     strokeWidth={2.5}
                     fillOpacity={1}
                     fill="url(#salesGrad)"
@@ -196,28 +274,51 @@ export const AnalyticsPage: React.FC = () => {
             </div>
           </Card>
 
-          {/* Top Selling Medicines */}
-          <Card title="Top Selling Medicines" subtitle="Ranked by genuine invoice volume" noPadding>
-            <div className="divide-y divide-gray-100 text-xs sm:text-sm">
-              {salesByItem.map((item, idx) => (
-                <div key={item.name} className="p-4 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <span className="w-6 h-6 rounded-full bg-pharmagreen-50 text-pharmagreen-800 font-bold text-xs flex items-center justify-center">
-                      #{idx + 1}
-                    </span>
-                    <div>
-                      <h4 className="font-semibold text-gray-900">{item.name}</h4>
-                      <p className="text-xs text-brand-muted">{item.category}</p>
+          {/* Top Selling Medicines & Doctor-Wise Summary */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card title="Top Selling Medicines" subtitle="Ranked by genuine invoice volume" noPadding>
+              <div className="divide-y divide-gray-100 text-xs sm:text-sm">
+                {salesByItem.map((item, idx) => (
+                  <div key={item.name} className="p-4 flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <span className="w-6 h-6 rounded-full bg-pharmagreen-50 text-pharmagreen-800 font-bold text-xs flex items-center justify-center">
+                        #{idx + 1}
+                      </span>
+                      <div>
+                        <h4 className="font-semibold text-gray-900">{item.name}</h4>
+                        <p className="text-xs text-brand-muted">{item.category}</p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-bold text-gray-900">₹{item.revenue.toFixed(2)}</div>
+                      <div className="text-xs text-pharmagreen-700 font-medium">{item.unitsSold} units sold</div>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="font-bold text-gray-900">₹{item.revenue.toFixed(2)}</div>
-                    <div className="text-xs text-pharmagreen-700 font-medium">{item.unitsSold} units sold</div>
+                ))}
+              </div>
+            </Card>
+
+            <Card title="Doctor-Wise Sales Summary" subtitle="Prescription source & walk-in revenue" noPadding>
+              <div className="divide-y divide-gray-100 text-xs sm:text-sm">
+                {doctorSummary.map((doc) => (
+                  <div key={doc.doctor} className="p-4 flex items-center justify-between">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="p-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-100 shrink-0">
+                        <Stethoscope className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="font-semibold text-gray-900 truncate">{doc.doctor}</h4>
+                        <p className="text-xs text-brand-muted">{doc.invoices} invoice(s)</p>
+                      </div>
+                    </div>
+                    <div className="text-right font-bold text-gray-900 font-mono">
+                      ₹{doc.revenue.toFixed(2)}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          </Card>
+                ))}
+              </div>
+            </Card>
+          </div>
         </div>
       )}
     </div>

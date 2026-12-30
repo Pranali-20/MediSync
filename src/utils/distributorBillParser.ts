@@ -155,10 +155,12 @@ export const extractManufacturerAndCleanName = (rawName: string): ExtractedMedic
   text = text.replace(/\b(?:BATCH|LOT|B\.?\s*NO|EXP|EXPIRY|MFG)[:\s#-]*[A-Z0-9/.-]+\b/gi, '');
   text = text.replace(/\b(?:MRP|RATE|PTR|PTS|COST)[:\s#-]*[\d.]+\b/gi, '');
 
-  // 8. Strip pack indicators e.g. "10x10", "1x10's", "10TAB", "15TAB", "20TAB", "10's", "10s", "15T", "10T"
+  // 8. Strip pack indicators e.g. "10x10", "1x10's", "10TAB", "15TAB", "20TAB", "10's", "10s", "15T", "10T", "5S", "5's"
   text = text.replace(/\b\d+\s*['xX*]\s*\d+\s*(?:TAB|CAP|S|ML|VIAL|STRIP)?\b/gi, '');
-  text = text.replace(/[\s,;]+(?:10|15|20|30|50|100)['’]?[sS]$/g, '');
-  text = text.replace(/[\s,;]+(?:10|15|20|30|50|100)\s*(?:TAB|CAP|TABLETS?|CAPSULES?|STRIP|PACK|T)\s*$/i, '');
+  text = text.replace(/[\s,;]+(?:1|2|3|4|5|6|10|15|20|30|50|100)['’]?[sS]$/gi, '');
+  text = text.replace(/\b(?:1|2|3|4|5|6|10|15|20|30|50|100)['’]?[sS]\b/gi, '');
+  text = text.replace(/[\s,;]+(?:1|2|3|4|5|6|10|15|20|30|50|100)\s*(?:T|STRIP|PACK|TAB|CAP|TABLETS?|CAPSULES?)\s*$/i, '');
+  text = text.replace(/\b(?:1|2|3|4|5|6|10|15|20|30|50|100)\s*(?:TAB|CAP|TABLETS?|CAPSULES?)\b/gi, '');
   text = text.replace(/\b\d+\s*[tT]\b/g, '');
 
   // 9. Remove punctuation at start or end and collapse whitespace
@@ -267,13 +269,13 @@ export const isNonMedicineRow = (lineText: string): boolean => {
   const t = lineText.toUpperCase();
 
   // 1. Invoice Type Markers
-  if (/\b(TAX INVOICE|ORIGINAL FOR RECIPIENT|DUPLICATE FOR TRANSPORTER|BILL OF SUPPLY|RETAIL INVOICE|CASH MEMO|CREDIT MEMO|DELIVERY CHALLAN|ESTIMATE|QUOTATION)\b/.test(t)) {
+  if (/\b(TAX INVOICE|ORIGINAL FOR RECIPIENT|ORIGINAL FOR BUYER|DUPLICATE FOR TRANSPORTER|TRIPLICATE FOR SUPPLIER|BILL OF SUPPLY|RETAIL INVOICE|CASH MEMO|CREDIT MEMO|DELIVERY CHALLAN|ESTIMATE|QUOTATION)\b/.test(t)) {
     return true;
   }
 
-  // 2. Distributor & Regulatory Keywords
+  // 2. Distributor & Regulatory Keywords (if no dosage/medicine keywords)
   if (/\b(DISTRIBUTORS?|PHARMA(?:CEUTICALS?)?|AGENCIES|ENTERPRISES|HEALTHCARE|SURGICALS?|DRUG HOUSE|WHOLESALER|STOCKIST|C&F|PVT\.?\s*LTD|LIMITED|LLP)\b/.test(t) &&
-      !/\b(TAB|CAP|SYRUP|INJ|OINT|GEL|DROPS|SUSP|MG|ML|GM)\b/.test(t)) {
+      !/\b(TAB|CAP|SYRUP|INJ|OINT|GEL|DROPS|SUSP|MG|ML|GM|TABLET|CAPSULE)\b/.test(t)) {
     return true;
   }
 
@@ -283,13 +285,13 @@ export const isNonMedicineRow = (lineText: string): boolean => {
   }
 
   // 4. Contact & Address lines
-  if (/\b(PHONE|TEL:|MOBILE|MOB:|EMAIL|WEBSITE|PIN CODE|ROAD|NAGAR|STREET|OPP\.|NEAR|PLOT NO|POST BOX)\b/.test(t) &&
-      !/\b(TAB|CAP|MG|ML|INJ)\b/.test(t)) {
+  if (/\b(PHONE|TEL:|MOBILE|MOB:|EMAIL|WEBSITE|PIN CODE|ROAD|NAGAR|STREET|OPP\.|NEAR|PLOT NO|POST BOX|INDUSTRIAL AREA|ESTATE|DISTRICT|TALUKA|SECTOR|BLOCK)\b/.test(t) &&
+      !/\b(TAB|CAP|MG|ML|INJ|TABLET|CAPSULE)\b/.test(t)) {
     return true;
   }
 
   // 5. Invoice Metadata lines
-  if (/\b(INVOICE NO|INV NO|BILL NO|INVOICE DATE|INV DATE|DUE DATE|CHALLAN NO|L\.?R\.?\s*NO|VEHICLE NO|P\.?O\.?\s*NO|ORDER NO)\b/.test(t)) {
+  if (/\b(INVOICE NO|INV NO|BILL NO|INVOICE DATE|INV DATE|DUE DATE|CHALLAN NO|L\.?R\.?\s*NO|VEHICLE NO|P\.?O\.?\s*NO|ORDER NO|E-?WAY\s*BILL|IRN\s*:|ACK\s*NO)\b/.test(t)) {
     return true;
   }
 
@@ -303,32 +305,46 @@ export const isNonMedicineRow = (lineText: string): boolean => {
     /\b(QTY|RATE|MRP|PRICE|EXP|BATCH)[:\s#-]*\d+/i.test(lineText);
   if (!hasValueIndicators) {
     if ((/\b(ITEM|PRODUCT|DESCRIPTION|PARTICULARS)\b/.test(t) && /\b(QTY|RATE|PRICE|AMOUNT|BATCH)\b/.test(t)) ||
-        (/\b(BATCH|B\.NO|LOT)\b/.test(t) && /\b(EXP|EXPIRY)\b/.test(t) && /\b(QTY|RATE|PRICE|MRP)\b/.test(t))) {
+        (/\b(BATCH|B\.NO|LOT)\b/.test(t) && /\b(EXP|EXPIRY)\b/.test(t) && /\b(QTY|RATE|PRICE|MRP)\b/.test(t)) ||
+        (/\b(SR\.?\s*NO|S\.NO|ITEM\s*NAME|HSN(?:\/SAC)?)\b/.test(t) && /\b(PACK|QTY|RATE|PTR|MRP)\b/.test(t))) {
       return true;
     }
   }
 
-  // 8. Totals, Taxes, Bank & Footer lines
-  if (/\b(SUB TOTAL|SUBTOTAL|TOTAL ITEMS|TOTAL QTY|TOTAL PACKS|TAXABLE VALUE|TAXABLE AMOUNT|CGST|SGST|IGST|TOTAL GST|ROUND OFF|ROUNDING|GRAND TOTAL|NET PAYABLE|NET AMOUNT|TOTAL AMOUNT)\b/.test(t) &&
-      !/\b(TAB|CAP|SYRUP|MG|ML|INJ)\b/.test(t)) {
+  // 8. Tax summary rows & HSN breakups (e.g. "HSN/SAC Taxable Value CGST SGST")
+  if (/\b(HSN\s*SUMMARY|TAXABLE\s*VALUE|TAXABLE\s*AMOUNT|TOTAL\s*TAX|CENTRAL\s*TAX|STATE\s*TAX|INTEGRATED\s*TAX|CGST\s*AMT|SGST\s*AMT|IGST\s*AMT|OUTPUT\s*CGST|OUTPUT\s*SGST|INPUT\s*TAX|REVERSE\s*CHARGE)\b/.test(t) &&
+      !/\b(TAB|CAP|SYRUP|MG|ML|INJ|TABLET|CAPSULE)\b/.test(t)) {
     return true;
   }
 
-  if (/\b(RUPEES IN WORDS|AMOUNT IN WORDS|FOR M\/S|AUTHORISED SIGNATORY|AUTHORIZED SIGNATORY|CHECKED BY|PREPARED BY|TERMS & CONDITIONS|GOODS ONCE SOLD|SUBJECT TO JURISDICTION)\b/.test(t)) {
+  // 9. Totals, summaries, and balance lines
+  if (/\b(SUB TOTAL|SUBTOTAL|TOTAL ITEMS|TOTAL QTY|TOTAL PIECES|TOTAL PACKS|CGST|SGST|IGST|TOTAL GST|ROUND OFF|ROUNDING|GRAND TOTAL|NET PAYABLE|NET AMOUNT|TOTAL AMOUNT|BALANCE DUE|BAL DUE|PREVIOUS BALANCE|CR\/DR NOTE|DEBIT NOTE|CREDIT NOTE|DISCOUNT AMOUNT|CASH DISCOUNT|TRADE DISCOUNT|SCHEME DISCOUNT)\b/.test(t) &&
+      !/\b(TAB|CAP|SYRUP|MG|ML|INJ|TABLET|CAPSULE)\b/.test(t)) {
     return true;
   }
 
-  // Bank & payment transfer details
-  if (/\b(BANK\b|BANK\s*:|A\/C\s*:|A\/C\s*NO|ACCOUNT\s*:|ACCOUNT\s*NO|IFSC\b|RTGS\b|NEFT\b|BRANCH\s*:|UPI\s*:|SWIFT\b)/.test(t)) {
+  // 10. Legal, footer, bank, and signoff lines
+  if (/\b(RUPEES IN WORDS|AMOUNT IN WORDS|FOR M\/S|AUTHORISED SIGNATORY|AUTHORIZED SIGNATORY|CHECKED BY|PREPARED BY|VERIFIED BY|TERMS & CONDITIONS|GOODS ONCE SOLD|SUBJECT TO JURISDICTION|COURT JURISDICTION|E\.?\s*&\s*O\.?\s*E\.?)\b/.test(t)) {
     return true;
   }
 
-  // Distributor signoff
-  if (/\b(SIGNATURE|SIGNATORY|FOR\s+[A-Z\s]+(?:DISTRIBUTORS?|PHARMA|AGENCIES|ENTERPRISES|LTD|PVT))\b/.test(t)) {
+  // 11. Bank & payment transfer details
+  if (/\b(BANK\b|BANK\s*:|A\/C\s*:|A\/C\s*NO|ACCOUNT\s*:|ACCOUNT\s*NO|ACCOUNT\s*NUMBER|IFSC\b|RTGS\b|NEFT\b|IMPS\b|BRANCH\s*:|UPI\s*:|UPI\s*ID|SWIFT\b)/.test(t)) {
     return true;
   }
 
-  // 9. Line without any letters
+  // 12. Dispatch and transport info
+  if (/\b(TRANSPORTER\b|DISPATCHED\s*THROUGH|DESTINATION\b|NO\s*OF\s*CASES|CASES\b|L\.?R\.?\s*NO|R\.?R\.?\s*NO|BOOKING\s*STATION)\b/.test(t) &&
+      !/\b(TAB|CAP|MG|ML|INJ|TABLET|CAPSULE)\b/.test(t)) {
+    return true;
+  }
+
+  // 13. Page indicator
+  if (/^PAGE\s*\d+\s*(?:OF\s*\d+)?$/i.test(lineText.trim())) {
+    return true;
+  }
+
+  // 14. Line without any letters (symbols, borders, numbers only)
   if (!/[a-zA-Z]/.test(t)) {
     return true;
   }
@@ -449,7 +465,7 @@ const parseTabularLine = (line: string): DistributorBillItem | null => {
 
   // 1. Look for explicit batch tags like "B.No: AG3401" or "Batch AG3401"
   let batchNumber = '';
-  const explicitBatchMatch = line.match(/\b(?:batch|lot|b\.?\s*no\.?)\s*[:#-]?\s*([a-z0-9/-]+)/i);
+  const explicitBatchMatch = line.match(/\b(?:batch|lot|b\.?\s*no\.?|b\/n)\s*[:#-]?\s*([a-z0-9/.-]+)/i);
   if (explicitBatchMatch) {
     batchNumber = explicitBatchMatch[1];
   }
@@ -463,20 +479,38 @@ const parseTabularLine = (line: string): DistributorBillItem | null => {
     expiryDate = expiryToDate(dateRawStr);
   }
 
-  // 3. Find where metadata (HSN, Batch, Date, or trailing numbers) begins in the line
+  // 3. Look for Free goods scheme: e.g. "10 + 1", "10+2", "20 + 2 FREE"
+  let schemeTotalQuantity: number | undefined;
+  const schemeMatch = line.match(/\b(\d+)\s*\+\s*(\d+)\s*(?:FREE)?\b/i);
+  if (schemeMatch) {
+    const billed = Number(schemeMatch[1]);
+    const free = Number(schemeMatch[2]);
+    if (billed > 0) {
+      schemeTotalQuantity = billed + free;
+    }
+  }
+
+  // 4. Find where metadata (HSN, Batch, Date, or trailing numbers) begins in the line
   let metadataStartIndex = -1;
-  const hsnMatch = line.match(/\b(?:HSN\s*[:#-]?\s*)?(\d{6,8})\b/i);
+  const hsnMatch = line.match(/\b(?:HSN\s*[:#-]?\s*\d{4,8}|(?:3003|3004|3006)\d{2,4})\b/i);
 
   if (explicitBatchMatch && explicitBatchMatch.index !== undefined) {
     metadataStartIndex = explicitBatchMatch.index;
   } else if (hsnMatch && hsnMatch.index !== undefined && hsnMatch.index > 5 && (!dateMatch || hsnMatch.index < (dateMatch.index ?? 999))) {
     metadataStartIndex = hsnMatch.index;
   } else if (dateMatch && dateMatch.index !== undefined) {
-    // If there is an alphanumeric batch code before date e.g. "AG3401 11/26"
+    // Check if there is a batch code (alphanumeric or 4-10 digits) immediately before date
     const textBeforeDate = line.slice(0, dateMatch.index).trim();
     const tokensBeforeDate = textBeforeDate.split(/\s+/);
     const lastTokenBeforeDate = tokensBeforeDate[tokensBeforeDate.length - 1];
-    if (tokensBeforeDate.length > 1 && /(?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*[0-9])[A-Z0-9-]{3,12}/i.test(lastTokenBeforeDate)) {
+    
+    // Batch code: e.g. "AG3401", "B23091", "240811", "ZT401", "DL9021", "CV-991", "B/2026"
+    const isAlphanumericBatch = /(?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*[0-9])[A-Z0-9-]{3,12}/i.test(lastTokenBeforeDate);
+    const isNumericBatch = /^\d{4,9}$/.test(lastTokenBeforeDate) && !/^3004\d*/.test(lastTokenBeforeDate);
+    const isPrefixedBatch = /^[A-Z]{1,4}[/-]\d{2,8}$/i.test(lastTokenBeforeDate);
+    const isPackIndicator = /^(?:\d+['xX*]\d+|\d+['’]?[sS]|\d+\s*(?:TAB|CAP|T|S))$/i.test(lastTokenBeforeDate);
+
+    if (tokensBeforeDate.length > 1 && !isPackIndicator && (isAlphanumericBatch || isNumericBatch || isPrefixedBatch)) {
       if (!batchNumber) batchNumber = lastTokenBeforeDate.toUpperCase();
       metadataStartIndex = textBeforeDate.lastIndexOf(lastTokenBeforeDate);
     } else {
@@ -512,7 +546,7 @@ const parseTabularLine = (line: string): DistributorBillItem | null => {
     return null;
   }
 
-  // 4. Extract batch from afterMedicineText if still not found
+  // 5. Extract batch from afterMedicineText if still not found
   if (!batchNumber) {
     const batchSearch = afterMedicineText.match(/\b(?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*[0-9])[A-Z0-9-]{3,12}\b/i);
     if (batchSearch) {
@@ -520,57 +554,105 @@ const parseTabularLine = (line: string): DistributorBillItem | null => {
     }
   }
 
-  // 5. Extract all numeric quantities and rates
+  // 6. Extract all numeric quantities and rates
   let numbersText = afterMedicineText;
   if (batchNumber) numbersText = numbersText.replace(batchNumber, ' ');
   if (dateRawStr) numbersText = numbersText.replace(dateRawStr, ' ');
+  if (schemeMatch) numbersText = numbersText.replace(schemeMatch[0], ' ');
 
   const numberMatches = [...numbersText.matchAll(/(?:₹|Rs\.?|INR)?\s*-?\d[\d,]*(?:\.\d{1,4})?/gi)];
-  if (numberMatches.length === 0) return null;
+  if (numberMatches.length === 0 && !schemeTotalQuantity) return null;
 
   const rawNumbers = numberMatches
     .map((m) => numericValue(m[0]))
     .filter((n): n is number => n !== undefined && !Number.isNaN(n) && n > 0);
 
-  if (rawNumbers.length === 0) return null;
-
   // Filter out 6-8 digit HSN codes from pricing numbers
   const filteredNumbers = rawNumbers.filter((n) => !(n >= 100000 && n <= 99999999 && Number.isInteger(n)));
   const numbers = filteredNumbers.length > 0 ? filteredNumbers : rawNumbers;
 
-  // 6. Resolve quantity, purchase price, MRP
-  let quantity = 0;
+  // 7. Resolve quantity, purchase price (PTR), selling price (MRP) with mathematical relation
+  let quantity = schemeTotalQuantity || 0;
   let purchasePrice = 0;
   let sellingPrice: number | undefined;
 
-  if (numbers.length === 1) {
-    quantity = numbers[0];
+  // Check if any pair (q, r) satisfies q * r ≈ a (Line Amount detection)
+  let resolvedQty: number | undefined = schemeTotalQuantity;
+  let resolvedRate: number | undefined;
+  let resolvedAmount: number | undefined;
+
+  if (numbers.length >= 2) {
+    for (const q of numbers) {
+      if (Number.isInteger(q) && q > 0 && q <= 5000) {
+        for (const r of numbers) {
+          if (r !== q && r > 0) {
+            const expected = q * r;
+            const matchAmt = numbers.find((a) => a !== q && a !== r && Math.abs(a - expected) <= Math.max(1, expected * 0.03));
+            if (matchAmt !== undefined) {
+              resolvedQty = resolvedQty || q;
+              resolvedRate = r;
+              resolvedAmount = matchAmt;
+              break;
+            }
+          }
+        }
+        if (resolvedRate !== undefined) break;
+      }
+    }
+  }
+
+  if (resolvedRate !== undefined) {
+    // Mathematical match succeeded!
+    quantity = resolvedQty || numbers[0];
+    purchasePrice = resolvedRate;
+
+    // Remaining numbers (excluding qty, rate, amount) could be MRP or Free
+    const remaining = numbers.filter((n) => n !== resolvedQty && n !== resolvedRate && n !== resolvedAmount);
+    if (remaining.length > 0) {
+      // Find candidate MRP: should be > purchasePrice and < resolvedAmount
+      const mrpCandidates = remaining.filter((n) => n >= purchasePrice && (!resolvedAmount || n < resolvedAmount));
+      if (mrpCandidates.length > 0) {
+        sellingPrice = mrpCandidates[0];
+      }
+    }
+  } else if (schemeTotalQuantity && numbers.length >= 1) {
+    quantity = schemeTotalQuantity;
+    if (numbers.length >= 2) {
+      purchasePrice = Math.min(numbers[0], numbers[1]);
+      sellingPrice = Math.max(numbers[0], numbers[1]);
+    } else {
+      purchasePrice = numbers[0];
+    }
+  } else if (numbers.length === 1) {
+    quantity = quantity || numbers[0];
     purchasePrice = 10;
   } else if (numbers.length === 2) {
     const [n1, n2] = numbers;
     if (Number.isInteger(n1) && n1 > 0 && n1 <= 10000) {
-      quantity = n1;
+      quantity = quantity || n1;
       purchasePrice = n2;
     } else if (Number.isInteger(n2) && n2 > 0 && n2 <= 10000) {
-      quantity = n2;
+      quantity = quantity || n2;
       purchasePrice = n1;
     } else {
-      quantity = Math.round(n1);
+      quantity = quantity || Math.round(n1);
       purchasePrice = n2;
     }
   } else {
-    const integerCandidates = numbers.filter((n) => Number.isInteger(n) && n > 0 && n <= 10000);
-    if (integerCandidates.length > 0) {
-      quantity = integerCandidates[0];
-    } else {
-      quantity = Math.round(numbers[0]);
+    // 3 or more numbers without explicit amount relation:
+    const integerCandidates = numbers.filter((n) => Number.isInteger(n) && n > 0 && n <= 5000);
+    if (!quantity) {
+      quantity = integerCandidates.length > 0 ? integerCandidates[0] : Math.round(numbers[0]);
     }
 
     const remaining = numbers.filter((n, idx) => idx !== numbers.indexOf(quantity));
     if (remaining.length >= 2) {
       const sorted = [...remaining].sort((a, b) => a - b);
       purchasePrice = sorted[0];
-      sellingPrice = sorted[1];
+      // Do not treat large number (like amount > 5 * price) as MRP
+      if (sorted[1] > purchasePrice && sorted[1] <= purchasePrice * 3) {
+        sellingPrice = sorted[1];
+      }
     } else if (remaining.length === 1) {
       purchasePrice = remaining[0];
     }

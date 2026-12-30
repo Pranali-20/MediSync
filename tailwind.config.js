@@ -7,38 +7,40 @@ export default {
   theme: {
     extend: {
       colors: {
+        // TradePlus-inspired classic corporate pharmacy ERP blue/navy palette
+        // (kept under `pharmagreen` token name so every existing component updates cohesively)
         pharmagreen: {
-          50: '#F0FDF4',
-          100: '#DCFCE7',
-          200: '#BBF7D0',
-          300: '#86EFAC',
-          400: '#4ADE80',
-          500: '#22C55E',
-          600: '#16A34A', // Primary Green
-          700: '#15803D',
-          800: '#166534', // Dark Green
-          900: '#14532D',
-          950: '#052E16',
+          50: '#EFF6FF',
+          100: '#DBEAFE',
+          200: '#BFDBFE',
+          300: '#93C5FD',
+          400: '#60A5FA',
+          500: '#2563EB',
+          600: '#1D4ED8', // Primary Action Blue
+          700: '#1E40AF', // Classic Hover Blue
+          800: '#0F3D6E', // TradePlus Deep Navy Header
+          900: '#0B2A4A', // Dark ERP Navy
+          950: '#071B30',
         },
         brand: {
-          bg: '#F8FAF9',
+          bg: '#E9EEF4',
           surface: '#FFFFFF',
-          text: '#17201A',
-          muted: '#647067',
-          border: '#E2E8E4',
-          subtle: '#F1F5F2',
+          text: '#0F172A',
+          muted: '#475569',
+          border: '#CBD5E1',
+          subtle: '#F1F5F9',
           danger: '#DC2626',
           warning: '#D97706',
           success: '#16A34A',
         }
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
+        sans: ['Inter', 'Segoe UI', 'Tahoma', 'system-ui', '-apple-system', 'sans-serif'],
       },
       boxShadow: {
-        'card': '0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05)',
-        'card-hover': '0 4px 6px -1px rgba(0, 0, 0, 0.08), 0 2px 4px -2px rgba(0, 0, 0, 0.05)',
-        'dropdown': '0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.03)',
+        'card': '0 1px 2px 0 rgba(15, 23, 42, 0.06)',
+        'card-hover': '0 2px 6px 0 rgba(15, 61, 110, 0.12)',
+        'dropdown': '0 6px 18px -2px rgba(15, 23, 42, 0.18), 0 2px 4px -1px rgba(15, 23, 42, 0.08)',
       }
     },
   },

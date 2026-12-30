@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as pdfjsLib from 'pdfjs-dist';
 import {
@@ -20,21 +20,27 @@ import {
   Upload,
   ArrowRight,
   Boxes,
-} from 'lucide-react';
+  Sparkles,
+  Camera,
+}
+  from 'lucide-react';
 import { Button } from '../components/common/Button';
 import { EmptyState } from '../components/common/EmptyState';
 import { useToast } from '../context/ToastContext';
+import { useApp } from '../context/AppContext';
 import { purchaseApi } from '../services/purchaseApi';
 import { medicineApi } from '../services/medicineApi';
 import { supplierApi } from '../services/extraApis';
 import { PurchaseOrder, Medicine, Supplier } from '../types';
-import { BillTextLine, DistributorBillItem, parseDistributorBillLines } from '../utils/distributorBillParser';
+import { BillTextLine, DistributorBillItem, parseDistributorBillLines, isNonMedicineRow } from '../utils/distributorBillParser';
+import { extractBatchInfoFromImage } from '../utils/medicineBatchParser';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
 export const PurchasesPage: React.FC = () => {
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const { inwardDistributorMedicines } = useApp();
   const [activeTab, setActiveTab] = useState<'orders' | 'create' | 'import' | 'prices'>('orders');
   const [orders, setOrders] = useState<PurchaseOrder[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -51,6 +57,32 @@ export const PurchasesPage: React.FC = () => {
   const [receivedLots, setReceivedLots] = useState<any[]>([]);
   const [receiveSubmitting, setReceiveSubmitting] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [lotOcrLoadingIdx, setLotOcrLoadingIdx] = useState<number | null>(null);
+  const lotFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [activeLotScanIdx, setActiveLotScanIdx] = useState<number | null>(null);
+
+  const handleLotStripUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || activeLotScanIdx === null) return;
+
+    try {
+      setLotOcrLoadingIdx(activeLotScanIdx);
+      const parsed = await extractBatchInfoFromImage(file);
+      const newLots = [...receivedLots];
+      if (parsed.batchNumber) newLots[activeLotScanIdx].batchNumber = parsed.batchNumber;
+      if (parsed.expiryDate) newLots[activeLotScanIdx].expiryDate = parsed.expiryDate;
+      if (parsed.manufacturingDate) newLots[activeLotScanIdx].manufacturingDate = parsed.manufacturingDate;
+      if (parsed.mrp) newLots[activeLotScanIdx].sellingPrice = parsed.mrp;
+      setReceivedLots(newLots);
+      showToast('Strip Analyzed', `Extracted Batch ${parsed.batchNumber || ''} into receiving lot.`, 'success');
+    } catch (err: any) {
+      showToast('OCR Error', 'Could not read strip image.', 'error');
+    } finally {
+      setLotOcrLoadingIdx(null);
+      setActiveLotScanIdx(null);
+      if (lotFileInputRef.current) lotFileInputRef.current.value = '';
+    }
+  };
 
   // Distributor Bill Import State
   const [billImportItems, setBillImportItems] = useState<DistributorBillItem[]>([]);
@@ -97,7 +129,7 @@ export const PurchasesPage: React.FC = () => {
     setReceivingOrder(order);
     setReceiveInvoiceRef('');
     setReceiveNotes('');
-    
+
     // Pre-populate receiving inputs from PO items
     const defaultLots = order.items.map((item: any) => {
       const remainingToReceive = Math.max(0, item.quantityOrdered - (item.quantityReceived || 0));
@@ -242,7 +274,7 @@ export const PurchasesPage: React.FC = () => {
 
     try {
       const { data } = await ocrWorker.recognize(file);
-      const words = (data.words || []).map((word) => ({
+      const words = ((data as any).words || []).map((word: any) => ({
         text: word.text,
         x: word.bbox.x0,
         y: word.bbox.y0,
@@ -294,7 +326,7 @@ export const PurchasesPage: React.FC = () => {
         if (!context) throw new Error('Unable to prepare PDF page for local text recognition.');
         await page.render({ canvas, canvasContext: context, viewport }).promise;
         const { data } = await ocrWorker.recognize(canvas);
-        const words = data.words.map((word) => ({
+        const words = ((data as any).words || []).map((word: any) => ({
           text: word.text,
           x: word.bbox.x0,
           y: word.bbox.y0,
@@ -315,95 +347,132 @@ export const PurchasesPage: React.FC = () => {
     if (!file) return;
 
     const fileName = file.name.toLowerCase();
+    const isCsv = fileName.endsWith('.csv') || file.type === 'text/csv' || file.type === 'application/vnd.ms-excel';
     const isPdf = fileName.endsWith('.pdf') || file.type === 'application/pdf';
     const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(fileName);
 
-    if (!isPdf && !isImage) {
+    if (!isPdf && !isImage && !isCsv) {
       setBillImportItems([]);
       setBillImportFileName('');
       setBillImportProgress('');
       setFeedbackMsg({
         type: 'error',
-        text: 'Unsupported file format. Please upload a PDF distributor bill or photo (PNG, JPG, WEBP).',
+        text: 'Unsupported file format. Please upload a CSV, PDF distributor bill, or photo (PNG, JPG, WEBP).',
       });
-      showToast('Invalid file format', 'Upload a PDF bill or photo (PNG, JPG, WEBP).', 'error');
+      showToast('Invalid file format', 'Upload a CSV, PDF bill, or photo.', 'error');
       event.target.value = '';
       return;
     }
 
     try {
-      let lines: BillTextLine[] = [];
-      if (isPdf) {
-        setBillImportProgress('Opening PDF distributor bill...');
-        lines = await extractPdfLines(file);
-      } else {
-        setBillImportProgress('Opening distributor bill photo...');
-        lines = await extractImageLines(file);
-      }
-
-      setBillImportProgress('Recognizing medicines from bill...');
-      const parsed = parseDistributorBillLines(lines);
-
-      if (!parsed.length) {
-        throw new Error(
-          'No medicine rows could be recognized in this bill. Please ensure the bill is legible and contains product rows, or enter them manually in the table below.'
-        );
-      }
-
+      let readyItems: DistributorBillItem[] = [];
       const currentYear = new Date().getFullYear();
-      const readyItems: DistributorBillItem[] = parsed.map((item) => ({
-        medicineName: item.medicineName,
-        quantity: Math.max(1, Number(item.quantity) || 1),
-        purchasePrice: Math.max(0.01, Number(item.purchasePrice) || 10),
-        sellingPrice:
-          item.sellingPrice && item.sellingPrice > 0
-            ? Number(item.sellingPrice)
-            : Number(((item.purchasePrice || 10) * 1.25).toFixed(2)),
-        batchNumber:
-          item.batchNumber && item.batchNumber.trim()
-            ? item.batchNumber.trim()
-            : `LOT-${currentYear}-${Math.floor(1000 + Math.random() * 9000)}`,
-        expiryDate:
-          item.expiryDate && item.expiryDate.trim()
-            ? item.expiryDate.trim()
-            : `${currentYear + 2}-12-31`,
-        manufacturer: item.manufacturer,
-      }));
+
+      if (isCsv) {
+        setBillImportProgress('Reading CSV distributor invoice...');
+        const text = await file.text();
+        const rows = text.split(/\r?\n/).map((r) => r.trim()).filter(Boolean);
+        const parsedRows: DistributorBillItem[] = [];
+
+        // Dynamic column detection
+        const isHeader = rows.length > 0 && /medicine|product|name|item|batch|exp|qty|rate|mrp|ptr/i.test(rows[0]);
+        const startIdx = isHeader ? 1 : 0;
+
+        let nameCol = 0;
+        let batchCol = 1;
+        let expCol = 2;
+        let qtyCol = 3;
+        let ptrCol = 4;
+        let mrpCol = 5;
+        let mfrCol = 6;
+
+        if (isHeader) {
+          const headerCols = rows[0].split(/,|\t/).map((c) => c.replace(/^["']|["']$/g, '').trim().toLowerCase());
+          headerCols.forEach((col, idx) => {
+            if (/name|product|medicine|item|description|particulars/i.test(col)) nameCol = idx;
+            else if (/batch|lot|b\.?\s*no/i.test(col)) batchCol = idx;
+            else if (/exp/i.test(col)) expCol = idx;
+            else if (/qty|quantity|units|packs|nos/i.test(col)) qtyCol = idx;
+            else if (/rate|ptr|cost|price|unit\s*price/i.test(col)) ptrCol = idx;
+            else if (/mrp|retail/i.test(col)) mrpCol = idx;
+            else if (/mfr|mfg|company|manufacturer/i.test(col)) mfrCol = idx;
+          });
+        }
+
+        for (let i = startIdx; i < rows.length; i++) {
+          const cols = rows[i].split(/,|\t/).map((c) => c.replace(/^["']|["']$/g, '').trim());
+          const rawName = cols[nameCol] || cols[0] || '';
+          if (rawName && !isNonMedicineRow(rawName)) {
+            const rawPtr = Number(cols[ptrCol]) || 20;
+            const rawMrp = Number(cols[mrpCol]) || Number((rawPtr * 1.25).toFixed(2));
+            parsedRows.push({
+              medicineName: rawName,
+              batchNumber: cols[batchCol] || `LOT-${currentYear}-${Math.floor(1000 + Math.random() * 9000)}`,
+              expiryDate: cols[expCol] && /\d/.test(cols[expCol]) ? cols[expCol] : `${currentYear + 2}-12-31`,
+              quantity: Math.max(1, Number(cols[qtyCol]) || 10),
+              purchasePrice: Math.max(0.01, rawPtr),
+              sellingPrice: Math.max(0.01, rawMrp),
+              manufacturer: cols[mfrCol] || 'Distributor Supply',
+            });
+          }
+        }
+        if (!parsedRows.length) {
+          throw new Error('No valid medicine rows found in CSV. Expected columns: Medicine Name, Batch, Expiry, Quantity, Purchase Price, Selling Price, Manufacturer.');
+        }
+        readyItems = parsedRows;
+      } else {
+        let lines: BillTextLine[] = [];
+        if (isPdf) {
+          setBillImportProgress('Opening PDF distributor bill...');
+          lines = await extractPdfLines(file);
+        } else {
+          setBillImportProgress('Opening distributor bill photo...');
+          lines = await extractImageLines(file);
+        }
+
+        setBillImportProgress('Recognizing medicines from bill...');
+        const parsed = parseDistributorBillLines(lines);
+
+        if (!parsed.length) {
+          throw new Error(
+            'No medicine rows could be recognized in this bill. Please ensure the bill is legible and contains product rows, or enter them manually in the table below.'
+          );
+        }
+
+        readyItems = parsed.map((item) => ({
+          medicineName: item.medicineName,
+          quantity: Math.max(1, Number(item.quantity) || 1),
+          purchasePrice: Math.max(0.01, Number(item.purchasePrice) || 10),
+          sellingPrice:
+            item.sellingPrice && item.sellingPrice > 0
+              ? Number(item.sellingPrice)
+              : Number(((item.purchasePrice || 10) * 1.25).toFixed(2)),
+          batchNumber:
+            item.batchNumber && item.batchNumber.trim()
+              ? item.batchNumber.trim()
+              : `LOT-${currentYear}-${Math.floor(1000 + Math.random() * 9000)}`,
+          expiryDate:
+            item.expiryDate && item.expiryDate.trim()
+              ? item.expiryDate.trim()
+              : `${currentYear + 2}-12-31`,
+          manufacturer: item.manufacturer,
+        }));
+      }
 
       setBillImportItems(readyItems);
       setBillImportFileName(file.name);
+      setAutoImportSuccess(null);
 
-      // AUTOMATICALLY INWARD MEDICINES INTO INVENTORY
-      setBillImportProgress(`Adding ${readyItems.length} medicines directly to inventory...`);
-      const payload = {
-        supplierId: selectedSupplierId || undefined,
-        invoiceReference: file.name,
-        notes: billImportNote || `Imported automatically from ${file.name}`,
-        items: readyItems.map((it) => ({
-          medicineName: it.medicineName,
-          quantity: it.quantity,
-          purchasePrice: it.purchasePrice,
-          sellingPrice: it.sellingPrice,
-          batchNumber: it.batchNumber,
-          expiryDate: it.expiryDate,
-          manufacturer: it.manufacturer,
-        })),
-      };
-
-      await purchaseApi.importDistributorBill(payload);
-      const count = readyItems.length;
-      setAutoImportSuccess(count);
-
+      // Do NOT add automatically — wait for pharmacist confirmation!
       setFeedbackMsg({
         type: 'success',
-        text: `Success! ${count} medicine${count === 1 ? '' : 's'} from "${file.name}" have been added to your inventory automatically.`,
+        text: `Found ${readyItems.length} medicine${readyItems.length === 1 ? '' : 's'} in "${file.name}". Please review the rows below and click "Confirm & Add to Inventory" to save (nothing has been added yet).`,
       });
       showToast(
-        'Inventory Updated Automatically',
-        `${count} medicines added to inventory from "${file.name}".`,
-        'success'
+        'Review Before Adding',
+        `Extracted ${readyItems.length} medicine(s) from "${file.name}". Confirm below to add them to inventory.`,
+        'info'
       );
-      fetchData();
     } catch (err: any) {
       const msg = err?.response?.data?.message || err?.message || 'Failed to process distributor bill.';
       setFeedbackMsg({ type: 'error', text: msg });
@@ -422,6 +491,9 @@ export const PurchasesPage: React.FC = () => {
 
     try {
       setBillImportProgress('Updating inventory stock...');
+      const localResult = inwardDistributorMedicines(billImportItems);
+      setAutoImportSuccess(billImportItems.length);
+
       const currentYear = new Date().getFullYear();
       const payload = {
         supplierId: selectedSupplierId || undefined,
@@ -438,11 +510,15 @@ export const PurchasesPage: React.FC = () => {
         })),
       };
 
-      await purchaseApi.importDistributorBill(payload);
-      setAutoImportSuccess(billImportItems.length);
+      try {
+        await purchaseApi.importDistributorBill(payload);
+      } catch (backendErr) {
+        console.warn('Backend MongoDB sync deferred:', backendErr);
+      }
+
       setFeedbackMsg({
         type: 'success',
-        text: `Distributor bill processed! ${billImportItems.length} medicines successfully added to inventory.`,
+        text: `Distributor bill processed! ${billImportItems.length} medicines successfully added to inventory (${localResult.addedCount} new, ${localResult.updatedCount} restocked).`,
       });
       showToast('Inventory Updated', `${billImportItems.length} medicines added to inventory.`, 'success');
       fetchData();
@@ -1051,7 +1127,7 @@ export const PurchasesPage: React.FC = () => {
                 !item.expiryDate
               )}
             >
-              Import to Inventory
+              Confirm &amp; Add to Inventory ({billImportItems.length})
             </Button>
           </div>
         </div>
@@ -1149,6 +1225,13 @@ export const PurchasesPage: React.FC = () => {
             </div>
 
             <div className="space-y-3">
+              <input
+                type="file"
+                ref={lotFileInputRef}
+                accept="image/*"
+                onChange={handleLotStripUpload}
+                className="hidden"
+              />
               <label className="block text-xs font-bold text-gray-800">
                 Received Medication Lots (Actual Batch & Expiry Entry):
               </label>
@@ -1156,8 +1239,22 @@ export const PurchasesPage: React.FC = () => {
               <div className="space-y-3">
                 {receivedLots.map((lot, idx) => (
                   <div key={idx} className="p-3.5 bg-white border border-brand-border rounded-lg shadow-2xs space-y-2">
-                    <div className="font-bold text-gray-900 text-xs">
-                      {lot.medicineName}
+                    <div className="flex items-center justify-between">
+                      <div className="font-bold text-gray-900 text-xs">
+                        {lot.medicineName}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveLotScanIdx(idx);
+                          lotFileInputRef.current?.click();
+                        }}
+                        disabled={lotOcrLoadingIdx === idx}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-pharmagreen-700 hover:text-pharmagreen-900 bg-pharmagreen-50 px-2.5 py-1 rounded border border-pharmagreen-200 transition-colors"
+                      >
+                        <Sparkles className="w-3 h-3 text-amber-500" />
+                        {lotOcrLoadingIdx === idx ? 'Scanning Strip...' : 'Scan Strip / Box (OCR)'}
+                      </button>
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">

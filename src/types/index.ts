@@ -56,9 +56,13 @@ export interface Medicine {
   unitPrice?: number;
   sellingPrice?: number;
   purchasePrice?: number;
+  mrp?: number;
   location: string;
   prescriptionRequired?: boolean;
   requiresPrescription?: boolean;
+  scheduleType?: 'General' | 'Schedule H' | 'Schedule H1' | 'Schedule X';
+  packSize?: number;
+  gstRate?: number;
   barcode?: string;
   description?: string;
   batches: Batch[];
@@ -188,6 +192,9 @@ export interface BillItem {
   taxPercent?: number;
   subtotal?: number;
   total?: number;
+  dispenseUnit?: 'STRIP' | 'TABLET';
+  packSize?: number;
+  looseQuantity?: number;
 }
 
 export interface Bill {
@@ -205,10 +212,44 @@ export interface Bill {
   discountAmount: number;
   taxAmount: number;
   totalAmount: number;
-  paymentMethod: 'Cash' | 'Card' | 'UPI' | 'Insurance';
+  paymentMethod: 'Cash' | 'Card' | 'UPI' | 'Insurance' | 'Credit' | 'Credit / Khata';
+  taxMode?: 'inclusive' | 'exclusive';
   status?: 'COMPLETED' | 'PARTIALLY_RETURNED' | 'RETURNED' | 'CANCELLED';
   returns?: SaleReturnRecord[];
   pharmacistName: string;
+}
+
+export interface CustomerKhataRecord {
+  customerPhone: string;
+  customerName: string;
+  totalCreditDue: number;
+  lastUpdated: string;
+  invoices: Array<{
+    invoiceNumber: string;
+    date: string;
+    amount: number;
+    settled: boolean;
+  }>;
+}
+
+export interface DistributorReturnItem {
+  medicineName: string;
+  batchNumber: string;
+  expiryDate: string;
+  quantity: number;
+  purchasePrice: number;
+  claimAmount: number;
+  reason: string;
+}
+
+export interface DistributorReturnChallan {
+  challanNumber: string;
+  date: string;
+  supplierName: string;
+  items: DistributorReturnItem[];
+  totalClaimAmount: number;
+  status: 'GENERATED' | 'DISPATCHED' | 'SETTLED';
+  notes?: string;
 }
 
 export interface InventoryTransaction {

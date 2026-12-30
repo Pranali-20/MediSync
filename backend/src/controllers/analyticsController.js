@@ -101,7 +101,7 @@ const getDashboardSummary = async (req, res, next) => {
       };
     });
 
-    // 4. Today's Retail Sales Metrics
+    // 4. Today's & Yesterday's Retail Sales Metrics for Daily Growth
     const todaySales = await Sale.find({
       pharmacy: pharmacyId,
       createdAt: { $gte: startOfToday },
@@ -114,6 +114,77 @@ const getDashboardSummary = async (req, res, next) => {
       0
     );
     const todayReturnsCount = todaySales.reduce((sum, s) => sum + (s.returns ? s.returns.length : 0), 0);
+
+    // Yesterday's Sales for Daily Growth Comparison
+    const startOfYesterday = new Date(startOfToday);
+    startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+
+    const yesterdaySales = await Sale.find({
+      pharmacy: pharmacyId,
+      createdAt: { $gte: startOfYesterday, $lt: startOfToday },
+    });
+    const yesterdaySalesRevenue = yesterdaySales.reduce((sum, s) => sum + (s.totalAmount || 0), 0);
+    const yesterdayInvoiceCount = yesterdaySales.length;
+
+    let dailyGrowthPercent = 0;
+    const dailyGrowthAmount = Number((todaySalesRevenue - yesterdaySalesRevenue).toFixed(2));
+    if (yesterdaySalesRevenue > 0) {
+      dailyGrowthPercent = Number((((todaySalesRevenue - yesterdaySalesRevenue) / yesterdaySalesRevenue) * 100).toFixed(1));
+    } else if (todaySalesRevenue > 0) {
+      dailyGrowthPercent = 100.0;
+    }
+
+    // Last 7 Days Daily Sales Trend (for simple growth chart)
+    const sevenDaysAgo = new Date(startOfToday);
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+
+    const pastWeekSales = await Sale.find({
+      pharmacy: pharmacyId,
+      createdAt: { $gte: sevenDaysAgo },
+    });
+
+    const dayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const dailyTrendMap = {};
+
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(sevenDaysAgo);
+      d.setDate(d.getDate() + i);
+      const key = d.toISOString().split('T')[0];
+      dailyTrendMap[key] = {
+        date: key,
+        day: dayLabels[d.getDay()],
+        revenue: 0,
+        count: 0,
+        isToday: key === startOfToday.toISOString().split('T')[0],
+      };
+    }
+
+    pastWeekSales.forEach((s) => {
+      const dateKey = new Date(s.createdAt).toISOString().split('T')[0];
+      if (dailyTrendMap[dateKey]) {
+        dailyTrendMap[dateKey].revenue += (s.totalAmount || 0);
+        dailyTrendMap[dateKey].count += 1;
+      }
+    });
+
+    const dailyTrend = Object.values(dailyTrendMap).map((item) => ({
+      ...item,
+      revenue: Number(item.revenue.toFixed(2)),
+    }));
+
+    const averageOrderValue = todayInvoiceCount > 0 ? Number((todaySalesRevenue / todayInvoiceCount).toFixed(2)) : 0;
+
+    // Encouraging Motivational Feedback for the Chemist
+    let motivationalMessage = "Welcome! Every prescription fulfilled builds healthier communities and a stronger business.";
+    if (dailyGrowthPercent > 15) {
+      motivationalMessage = `🌟 Fantastic momentum! Daily sales are up +${dailyGrowthPercent}% vs yesterday. Keep dispensing with confidence!`;
+    } else if (dailyGrowthPercent > 0) {
+      motivationalMessage = `📈 Positive sales growth! You're up +${dailyGrowthPercent}% compared to yesterday. Consistency builds customer loyalty!`;
+    } else if (todaySalesRevenue > 0) {
+      motivationalMessage = `💊 Great work serving patients today! ${todayInvoiceCount} orders filled totaling ₹${todaySalesRevenue.toLocaleString()}.`;
+    } else {
+      motivationalMessage = `🌅 Ready for a productive day! Fast counter service and stocked top-movers help achieve today's goals.`;
+    }
 
     // 5. Today's Hospital Dispensing Metrics
     let todayDispensedPrescriptionsCount = 0;
@@ -188,9 +259,16 @@ const getDashboardSummary = async (req, res, next) => {
       todaySummary: {
         retail: {
           salesRevenue: Number(todaySalesRevenue.toFixed(2)),
+          yesterdayRevenue: Number(yesterdaySalesRevenue.toFixed(2)),
+          dailyGrowthPercent,
+          dailyGrowthAmount,
           invoiceCount: todayInvoiceCount,
+          yesterdayInvoiceCount,
           unitsSold: todayUnitsSold,
           returnsCount: todayReturnsCount,
+          averageOrderValue,
+          dailyTrend,
+          motivationalMessage,
         },
         hospital: {
           dispensedPrescriptionsCount: todayDispensedPrescriptionsCount,

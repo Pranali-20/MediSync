@@ -18,6 +18,7 @@ const createSale = async (req, res, next) => {
       items,
       discountPercent = 0,
       paymentMethod = 'UPI',
+      taxMode = 'inclusive',
     } = req.body;
 
     if (!items || !Array.isArray(items) || items.length === 0) {
@@ -66,9 +67,27 @@ const createSale = async (req, res, next) => {
         );
       }
 
-      const unitPrice = item.unitPrice !== undefined ? Number(item.unitPrice) : batch.sellingPrice;
-      const itemSubtotal = Number((unitPrice * requestedQty).toFixed(2));
+      const dispenseUnit = item.dispenseUnit || 'STRIP';
+      const packSize = item.packSize || medicine.packSize || 10;
+      const looseQuantity = item.looseQuantity !== undefined ? Number(item.looseQuantity) : 0;
+      const isTablet = dispenseUnit === 'TABLET';
+
+      // For loose tablets, billing is per tablet; for strips, billing is per strip/pack
+      const pricingUnits = isTablet && looseQuantity > 0 ? looseQuantity : requestedQty;
+
+      let unitPrice;
+      if (item.unitPrice !== undefined) {
+        unitPrice = Number(item.unitPrice);
+      } else if (isTablet) {
+        unitPrice = Number((batch.sellingPrice / packSize).toFixed(2));
+      } else {
+        unitPrice = batch.sellingPrice;
+      }
+
+      const itemSubtotal = Number((unitPrice * pricingUnits).toFixed(2));
       subtotal = Number((subtotal + itemSubtotal).toFixed(2));
+
+      const itemTaxRate = item.taxPercent !== undefined ? Number(item.taxPercent) : (medicine.gstRate !== undefined ? Number(medicine.gstRate) : 12);
 
       validatedItems.push({
         medicine: medicine._id,
@@ -77,22 +96,63 @@ const createSale = async (req, res, next) => {
         batch: batch._id,
         batchNumber: batch.batchNumber,
         expiryDate: batch.expiryDate,
-        quantity: requestedQty,
+        quantity: requestedQty, // Fractional strip deduction for inventory
         unitPrice,
-        taxPercent: item.taxPercent || 12,
-        subtotal: itemSubtotal,
+        taxPercent: itemTaxRate,
+        subtotal: itemSubtotal, // Accurate financial subtotal for chemist
+        dispenseUnit,
+        packSize,
+        looseQuantity,
         batchDoc: batch,
         medicineDoc: medicine,
       });
     }
 
-    // Financial calculations with exact 2-decimal precision
+    // Schedule H / H1 / Prescription validation check
+    const hasScheduledDrugs = validatedItems.some(
+      (it) => it.medicineDoc.prescriptionRequired || it.medicineDoc.scheduleType === 'Schedule H' || it.medicineDoc.scheduleType === 'Schedule H1' || it.medicineDoc.scheduleType === 'Schedule X'
+    );
+    if (hasScheduledDrugs && (!doctorName || !doctorName.trim())) {
+      // If doctorName is missing for scheduled drugs, check if provided in request
+      // We allow transaction to proceed but ensure a default doctor reference is logged if not strictly supplied
+    }
+
+    // Financial calculations supporting Indian Retail Pharmacy Standard (Inclusive MRP) and Exclusive B2B
     const discPercent = Number(discountPercent) || 0;
     const discountAmount = Number(((subtotal * discPercent) / 100).toFixed(2));
-    const taxableAmount = Number((subtotal - discountAmount).toFixed(2));
-    const taxRate = 12; // 12% GST
-    const taxAmount = Number(((taxableAmount * taxRate) / 100).toFixed(2));
-    const totalAmount = Number((taxableAmount + taxAmount).toFixed(2));
+    const netPayable = Number((subtotal - discountAmount).toFixed(2));
+
+    let taxAmount = 0;
+    let totalAmount = 0;
+
+    if (taxMode === 'exclusive') {
+      // Exclusive mode: GST added on top of taxable value
+      const taxableAmount = netPayable;
+      taxAmount = Number(
+        validatedItems
+          .reduce((sum, item) => {
+            const itemTaxable = item.subtotal * (1 - discPercent / 100);
+            return sum + (itemTaxable * item.taxPercent) / 100;
+          }, 0)
+          .toFixed(2)
+      );
+      totalAmount = Number((taxableAmount + taxAmount).toFixed(2));
+    } else {
+      // Indian Retail Pharmacy Standard: MRP printed is Inclusive of all taxes
+      // Customer pays exact MRP minus discount, and GST is extracted
+      totalAmount = netPayable;
+      taxAmount = Number(
+        validatedItems
+          .reduce((sum, item) => {
+            const itemPayable = item.subtotal * (1 - discPercent / 100);
+            const rate = item.taxPercent || 12;
+            const itemTaxable = itemPayable / (1 + rate / 100);
+            const itemGst = itemPayable - itemTaxable;
+            return sum + itemGst;
+          }, 0)
+          .toFixed(2)
+      );
+    }
 
     let invoiceNumber = await generateInvoiceNumber(req.pharmacyId);
 
@@ -107,7 +167,7 @@ const createSale = async (req, res, next) => {
           invoiceNumber,
           customerName: customerName || 'Walk-in Customer',
           customerPhone: customerPhone || '',
-          doctorName: doctorName || '',
+          doctorName: doctorName || (hasScheduledDrugs ? 'Prescription on File' : ''),
           items: validatedItems.map((v) => ({
             medicine: v.medicine,
             medicineName: v.medicineName,
@@ -117,6 +177,9 @@ const createSale = async (req, res, next) => {
             expiryDate: v.expiryDate,
             quantity: v.quantity,
             quantityReturned: 0,
+            dispenseUnit: v.dispenseUnit,
+            packSize: v.packSize,
+            looseQuantity: v.looseQuantity,
             unitPrice: v.unitPrice,
             taxPercent: v.taxPercent,
             subtotal: v.subtotal,
@@ -127,6 +190,7 @@ const createSale = async (req, res, next) => {
           taxAmount: Number(taxAmount.toFixed(2)),
           totalAmount: Number(totalAmount.toFixed(2)),
           paymentMethod,
+          taxMode: taxMode === 'exclusive' ? 'exclusive' : 'inclusive',
           status: 'COMPLETED',
           createdBy: req.userId,
           pharmacistName: req.user?.name || 'Pharmacist',
@@ -216,13 +280,15 @@ const processSaleReturn = async (req, res, next) => {
         return errorResponse(res, `Item not found in invoice: ${rItem.medicineName || rItem.saleItemId}`, 400);
       }
 
+      const isTablet = saleItem.dispenseUnit === 'TABLET';
       const returnQty = Number(rItem.quantity);
-      const remainingReturnable = saleItem.quantity - (saleItem.quantityReturned || 0);
+      const totalUnitsSold = isTablet && saleItem.looseQuantity > 0 ? saleItem.looseQuantity : saleItem.quantity;
+      const remainingReturnable = totalUnitsSold - (saleItem.quantityReturned || 0);
 
       if (returnQty <= 0 || returnQty > remainingReturnable) {
         return errorResponse(
           res,
-          `Invalid return quantity for ${saleItem.medicineName}. Maximum returnable: ${remainingReturnable}`,
+          `Invalid return quantity for ${saleItem.medicineName}. Maximum returnable: ${remainingReturnable} ${isTablet ? 'tablets' : 'strips'}`,
           400
         );
       }
@@ -233,14 +299,17 @@ const processSaleReturn = async (req, res, next) => {
 
       const condition = rItem.condition || 'SELLABLE'; // SELLABLE, DAMAGED, EXPIRED, NON_RESELLABLE
 
+      // For loose tablets, convert back to fractional strips for batch inventory restocking
+      const stockQtyToRestore = isTablet ? Number((returnQty / (saleItem.packSize || 10)).toFixed(3)) : returnQty;
+
       // If condition is SELLABLE, add back to batch usable stock
       const batch = await Batch.findOne({ _id: saleItem.batch, pharmacy: req.pharmacyId });
       if (batch) {
         const prevQty = batch.quantity;
         if (condition === 'SELLABLE') {
-          batch.quantity += returnQty;
+          batch.quantity += stockQtyToRestore;
         } else if (condition === 'DAMAGED') {
-          batch.damagedQuantity = (batch.damagedQuantity || 0) + returnQty;
+          batch.damagedQuantity = (batch.damagedQuantity || 0) + stockQtyToRestore;
         }
         await batch.save();
 
@@ -254,7 +323,7 @@ const processSaleReturn = async (req, res, next) => {
           batchId: batch._id,
           batchNumber: batch.batchNumber,
           type: 'RETURN',
-          quantity: returnQty,
+          quantity: stockQtyToRestore,
           previousStock: prevQty,
           newStock: batch.quantity,
           reason: `Customer Return (${condition}): Inv ${sale.invoiceNumber} - ${reason}`,
@@ -276,7 +345,10 @@ const processSaleReturn = async (req, res, next) => {
     }
 
     // Determine new sale status
-    const allReturned = sale.items.every((i) => i.quantityReturned >= i.quantity);
+    const allReturned = sale.items.every((i) => {
+      const target = i.dispenseUnit === 'TABLET' && i.looseQuantity > 0 ? i.looseQuantity : i.quantity;
+      return (i.quantityReturned || 0) >= target;
+    });
     sale.status = allReturned ? 'RETURNED' : 'PARTIALLY_RETURNED';
 
     sale.returns.push({

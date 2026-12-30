@@ -162,6 +162,97 @@ describe('parseDistributorBillLines', () => {
     expect(items[5].medicineName).toBe('LECOPE-M TAB');
     expect(items[5].manufacturer).toBe('Mankind Pharma');
   });
+
+  it('correctly parses invoices with pure numeric batch numbers and slash formats', () => {
+    const lines = [
+      { segments: [{ text: 'METACIN 500 TAB 10S 240811 05/27 30 14.00 18.50 420.00', x: 0 }] },
+      { segments: [{ text: 'CLAVAM 625 TAB 10S B/2026 12/26 15 132.50 178.00 1987.50', x: 0 }] },
+    ];
+
+    const items = parseDistributorBillLines(lines);
+    expect(items.length).toBe(2);
+
+    expect(items[0].medicineName).toBe('METACIN 500 TAB');
+    expect(items[0].batchNumber).toBe('240811');
+    expect(items[0].expiryDate).toBe('2027-05-31');
+    expect(items[0].quantity).toBe(30);
+    expect(items[0].purchasePrice).toBe(14);
+    expect(items[0].sellingPrice).toBe(18.5);
+
+    expect(items[1].medicineName).toBe('CLAVAM 625 TAB');
+    expect(items[1].batchNumber).toBe('B/2026');
+    expect(items[1].expiryDate).toBe('2026-12-31');
+    expect(items[1].quantity).toBe(15);
+    expect(items[1].purchasePrice).toBe(132.5);
+    expect(items[1].sellingPrice).toBe(178);
+  });
+
+  it('calculates total inward quantity when a bill contains a Free scheme (e.g. 10 + 2 FREE)', () => {
+    const lines = [
+      { segments: [{ text: 'CALPOL 650MG TAB 15T CP771 09/27 20 + 2 FREE 28.00 38.00', x: 0 }] },
+      { segments: [{ text: 'AZITHRAL 500 TAB 5S AZ109 08/26 10+1 95.00 130.00', x: 0 }] },
+    ];
+
+    const items = parseDistributorBillLines(lines);
+    expect(items.length).toBe(2);
+
+    // 20 billed + 2 free = 22 total units inwarded
+    expect(items[0].medicineName).toBe('CALPOL 650MG TAB');
+    expect(items[0].quantity).toBe(22);
+    expect(items[0].purchasePrice).toBe(28);
+    expect(items[0].sellingPrice).toBe(38);
+    expect(items[0].batchNumber).toBe('CP771');
+
+    // 10 billed + 1 free = 11 total units inwarded
+    expect(items[1].medicineName).toBe('AZITHRAL 500 TAB');
+    expect(items[1].quantity).toBe(11);
+    expect(items[1].purchasePrice).toBe(95);
+    expect(items[1].sellingPrice).toBe(130);
+    expect(items[1].batchNumber).toBe('AZ109');
+  });
+
+  it('distinguishes line amounts from MRP and avoids setting line total as selling price', () => {
+    const lines = [
+      // In this bill: Qty = 20, Rate = 15.00, Amount = 300.00 (NO MRP column in bill)
+      { segments: [{ text: 'CETRIZINE 10MG TAB CT202 04/27 20 15.00 300.00', x: 0 }] },
+    ];
+
+    const items = parseDistributorBillLines(lines);
+    expect(items.length).toBe(1);
+    expect(items[0].medicineName).toBe('CETRIZINE 10MG TAB');
+    expect(items[0].quantity).toBe(20);
+    expect(items[0].purchasePrice).toBe(15);
+    // Selling price must NOT be the line amount 300.00!
+    expect(items[0].sellingPrice).not.toBe(300);
+  });
+
+  it('strictly filters out E-way bills, HSN summaries, dispatch details, transport, and bank accounts', () => {
+    const lines = [
+      { segments: [{ text: 'TAX INVOICE - MAHAVIR PHARMA DISTRIBUTORS', x: 0 }] },
+      { segments: [{ text: 'E-Way Bill No: 121894920194  Vehicle No: MH-12-PQ-9081', x: 0 }] },
+      { segments: [{ text: 'Dispatched Through: V-Trans Cargo  LR No: 98124  Destination: Pune', x: 0 }] },
+      { segments: [{ text: 'Billed to: Lifeline Medicals, DL No: 20B/8912, GSTIN: 27AABCM9901A1Z2', x: 0 }] },
+      { segments: [{ text: 'Sr. No  Item Name  HSN  Batch  Exp  Qty  Rate  MRP  Amount', x: 0 }] },
+      { segments: [{ text: '1  DOLO 650MG TAB 15T  300490  DL9021  08/27  30  24.50  32.00  735.00', x: 0 }] },
+      { segments: [{ text: 'HSN/SAC  Taxable Value  CGST Rate  CGST Amt  SGST Rate  SGST Amt  Total Tax', x: 0 }] },
+      { segments: [{ text: '300490   735.00         6%         44.10     6%         44.10     88.20', x: 0 }] },
+      { segments: [{ text: 'Sub Total: 735.00  Total GST: 88.20  Round Off: -0.20  Grand Total: 823.00', x: 0 }] },
+      { segments: [{ text: 'Rupees in Words: Eight Hundred Twenty Three Only', x: 0 }] },
+      { segments: [{ text: 'Bank: ICICI Bank, Account No: 001205001234, IFSC: ICIC0000012, Branch: Pune', x: 0 }] },
+      { segments: [{ text: 'Terms & Conditions: Goods once sold will not be taken back.', x: 0 }] },
+      { segments: [{ text: 'For Mahavir Pharma Distributors - Authorised Signatory', x: 0 }] },
+      { segments: [{ text: 'Page 1 of 1', x: 0 }] },
+    ];
+
+    const items = parseDistributorBillLines(lines);
+    // MUST accept ONLY the 1 real medicine row!
+    expect(items.length).toBe(1);
+    expect(items[0].medicineName).toBe('DOLO 650MG TAB');
+    expect(items[0].batchNumber).toBe('DL9021');
+    expect(items[0].quantity).toBe(30);
+    expect(items[0].purchasePrice).toBe(24.5);
+    expect(items[0].sellingPrice).toBe(32);
+  });
 });
 
 

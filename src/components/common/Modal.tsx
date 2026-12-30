@@ -45,27 +45,27 @@ export const Modal: React.FC<ModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 sm:p-6 bg-slate-900/40 backdrop-blur-sm animate-fadeIn">
+    <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 sm:p-6 bg-slate-900/45 backdrop-blur-2xs">
       <div
-        className={`w-full ${maxWidthClasses[maxWidth]} bg-white rounded-2xl shadow-2xl border border-brand-border overflow-hidden transition-all transform duration-200`}
+        className={`w-full ${maxWidthClasses[maxWidth]} bg-white rounded-sm shadow-2xl border border-[#6488B4] overflow-hidden transition-all`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-brand-border bg-slate-50/50">
+        {/* Classic ERP Navy Modal Header */}
+        <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#0B2A4A] bg-[#0F3D6E] text-white">
           <div>
-            <h3 className="text-lg font-bold text-[#166534]">{title}</h3>
-            {subtitle && <p className="text-xs text-brand-muted mt-0.5">{subtitle}</p>}
+            <h3 className="text-sm font-bold tracking-wide uppercase">{title}</h3>
+            {subtitle && <p className="text-[11px] text-blue-100 mt-0.5">{subtitle}</p>}
           </div>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg p-1.5 transition-colors"
+            className="text-blue-100 hover:text-white hover:bg-white/15 rounded-sm p-1 transition-colors"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="px-6 py-5 max-h-[80vh] overflow-y-auto">{children}</div>
+        <div className="px-5 py-4 max-h-[80vh] overflow-y-auto">{children}</div>
       </div>
     </div>
   );

@@ -15,18 +15,27 @@ import {
   AlertTriangle,
   ShoppingBag,
   FileText,
+  MessageCircle,
+  LogOut,
 } from 'lucide-react';
 import { notificationApi } from '../../services/extraApis';
 import { useAuth } from '../../context/AuthContext';
 import { NotificationItem } from '../../types';
+import { buildWhatsAppUrl, getStoredWhatsAppNumber } from '../../utils/whatsappHelper';
 
 interface NavbarProps {
   onOpenMobileMenu: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu }) => {
-  const { user, pharmacy } = useAuth();
+export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu, onOpenCommandPalette }) => {
+  const { user, pharmacy, pharmacyType, logout } = useAuth();
   const navigate = useNavigate();
+
+  const handleLogout = () => {
+    logout();
+    navigate('/login');
+  };
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -116,56 +125,102 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu }) => {
   };
 
   return (
-    <header className="h-16 bg-white border-b border-brand-border sticky top-0 z-30 flex items-center justify-between px-4 sm:px-6">
-      {/* Left side: Hamburger & Global Search */}
-      <div className="flex items-center gap-3 flex-1 max-w-lg">
+    <header className="h-14 bg-gradient-to-r from-[#0B2A4A] via-[#0F3D6E] to-[#154A82] border-b border-[#082039] sticky top-0 z-40 flex items-center justify-between gap-3 px-3 sm:px-5 text-white shadow-sm">
+      {/* Left side: Mobile Hamburger + Brand Logo + Pharmacy Mode */}
+      <div className="flex items-center gap-3 shrink-0">
         <button
           onClick={onOpenMobileMenu}
-          className="lg:hidden p-2 rounded-lg text-gray-600 hover:bg-gray-100 focus:outline-none"
+          aria-label="Open menu"
+          className="lg:hidden p-1.5 rounded-sm text-blue-100 hover:bg-white/15 focus:outline-none shrink-0"
         >
           <Menu className="w-5 h-5" />
         </button>
 
-        {/* Search input form */}
-        <form onSubmit={handleSearchSubmit} className="relative w-full">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <input
-            type="text"
-            placeholder="Search medicine master, generic salt, batch, or barcode..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-[#F8FAF9] hover:bg-white focus:bg-white text-xs sm:text-sm pl-9 pr-4 py-2 rounded-lg border border-brand-border focus:border-pharmagreen-500 focus:ring-1 focus:ring-pharmagreen-500 focus:outline-none transition-all placeholder:text-gray-400"
-          />
-        </form>
+        {/* MediSync Brand Logo (moved from sidebar to top bar) */}
+        <button
+          type="button"
+          onClick={() => navigate('/dashboard')}
+          className="flex items-center gap-2 focus:outline-none group shrink-0"
+        >
+          <div className="w-8 h-8 rounded-sm overflow-hidden bg-white border border-blue-200 flex items-center justify-center shrink-0">
+            <img src="/medisync-logo.png" alt="MediSync" className="w-full h-full object-cover scale-110" />
+          </div>
+          <div className="hidden sm:flex flex-col text-left leading-tight">
+            <span className="text-sm font-extrabold tracking-tight text-white">
+              Medi<span className="text-[#5EEAD4]">Sync</span>
+              <span className="ml-1.5 text-[9px] font-mono uppercase px-1 py-0.2 rounded-sm bg-[#FCD34D] text-[#0B2A4A] font-bold">
+                {pharmacyType}
+              </span>
+            </span>
+            <span className="text-[10px] text-blue-200 truncate max-w-[155px]">
+              {user?.pharmacyName || pharmacy?.name || 'Pharmacy ERP'}
+            </span>
+          </div>
+        </button>
       </div>
 
-      {/* Right side: Network status & Notification Bell */}
-      <div className="flex items-center gap-2 sm:gap-3">
-        {/* Network Connectivity Badge */}
-        <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${isOnline ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800 animate-pulse'}`}>
-          {isOnline ? <Wifi className="w-3.5 h-3.5 text-emerald-600" /> : <WifiOff className="w-3.5 h-3.5 text-red-600" />}
-          <span className="hidden sm:inline">{isOnline ? 'Connected' : 'Offline Mode'}</span>
-        </div>
+      {/* Center: Clean Search Bar */}
+      <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-0 max-w-md mx-2">
+        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+        <input
+          type="text"
+          placeholder="Search medicines, salt, batch, barcode..."
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          className="w-full h-9 bg-white text-slate-900 text-xs sm:text-[13px] pl-9 pr-16 rounded-sm border border-[#1E4E79] focus:border-amber-300 focus:ring-2 focus:ring-amber-300/40 focus:outline-none transition-all placeholder:text-slate-400"
+        />
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title="Open Quick Command Palette & Shortcuts (Ctrl+K)"
+            className="hidden sm:inline-flex items-center absolute right-1.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded-sm bg-slate-100 border border-slate-300 text-[10px] font-mono font-bold text-[#0F3D6E] hover:bg-blue-50 transition-colors"
+          >
+            Ctrl+K
+          </button>
+        )}
+      </form>
 
+      {/* Right side: Evenly Spaced Actions */}
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         {/* Barcode Scanner Shortcut */}
         <button
+          type="button"
           onClick={() => navigate('/scanner')}
-          title="Quick Barcode Scanner"
-          className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-brand-border bg-white text-xs font-medium text-gray-700 hover:bg-gray-50 hover:text-pharmagreen-700 transition-colors"
+          title="Barcode & Strip Scanner (F8)"
+          className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-sm border border-white/25 bg-white/10 text-xs font-semibold text-white hover:bg-white/20 transition-colors whitespace-nowrap shrink-0"
         >
-          <ScanLine className="w-3.5 h-3.5 text-pharmagreen-600" />
+          <ScanLine className="w-3.5 h-3.5 text-[#FCD34D]" />
           <span>Scanner</span>
+          <kbd className="text-[9px] font-mono text-[#FCD34D] bg-black/25 px-1 rounded-sm">F8</kbd>
         </button>
 
+        {/* Direct WhatsApp Pharmacy Desk Link */}
+        <a
+          href={buildWhatsAppUrl(
+            getStoredWhatsAppNumber() || user?.phone || '',
+            `Hello from ${user?.pharmacyName || pharmacy?.name || 'MediSync Pharmacy'}!`
+          )}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Open Linked WhatsApp Web / Business Desk"
+          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-sm border border-emerald-300/60 bg-emerald-600 text-xs font-bold text-white hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0"
+        >
+          <MessageCircle className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">WhatsApp</span>
+        </a>
+
         {/* Notification Bell with Dropdown */}
-        <div className="relative" ref={notifRef}>
+        <div className="relative shrink-0" ref={notifRef}>
           <button
+            type="button"
             onClick={() => setShowNotifications(!showNotifications)}
-            className="p-2 rounded-lg text-gray-600 hover:bg-gray-100 relative focus:outline-none transition-colors"
+            aria-label="Notifications"
+            className="h-8 w-8 inline-flex items-center justify-center rounded-sm border border-white/20 bg-white/10 text-blue-50 hover:bg-white/20 relative focus:outline-none transition-colors"
           >
-            <Bell className="w-5 h-5" />
+            <Bell className="w-4 h-4" />
             {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 bg-red-600 text-white text-[10px] font-bold rounded-full flex items-center justify-center border-2 border-white animate-pulse">
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 bg-red-600 text-white text-[9px] font-bold rounded-full flex items-center justify-center border border-[#0F3D6E]">
                 {unreadCount}
               </span>
             )}
@@ -173,14 +228,14 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu }) => {
 
           {/* Notification Menu */}
           {showNotifications && (
-            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-xl shadow-2xl border border-brand-border overflow-hidden z-50 animate-fadeIn">
-              <div className="p-3 border-b border-brand-border flex items-center justify-between bg-[#F8FAF9]">
+            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-sm shadow-dropdown border border-[#6488B4] overflow-hidden z-50 text-slate-900">
+              <div className="p-2.5 border-b border-brand-border flex items-center justify-between bg-[#F1F5F9]">
                 <div className="flex items-center gap-2">
-                  <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wider">
+                  <h4 className="text-xs font-bold text-[#0F3D6E] uppercase tracking-wider">
                     Operational Alerts
                   </h4>
                   {unreadCount > 0 && (
-                    <span className="text-[10px] font-bold bg-pharmagreen-100 text-pharmagreen-800 px-2 py-0.5 rounded-full">
+                    <span className="text-[10px] font-bold bg-blue-100 text-[#0F3D6E] px-1.5 py-0.5 rounded-sm">
                       {unreadCount} active
                     </span>
                   )}
@@ -188,7 +243,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu }) => {
                 {unreadCount > 0 && (
                   <button
                     onClick={handleMarkAllRead}
-                    className="text-[11px] text-pharmagreen-700 hover:text-pharmagreen-900 font-medium flex items-center gap-1"
+                    className="text-[11px] text-[#1D4ED8] hover:text-[#0F3D6E] font-medium flex items-center gap-1"
                   >
                     <CheckCheck className="w-3.5 h-3.5" />
                     Mark all read
@@ -211,11 +266,11 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu }) => {
                           setShowNotifications(false);
                         }
                       }}
-                      className={`p-3 text-left flex gap-3 hover:bg-gray-50 cursor-pointer transition-colors ${
-                        !notif.read ? 'bg-emerald-50/30' : ''
+                      className={`p-3 text-left flex gap-3 hover:bg-[#EFF6FF] cursor-pointer transition-colors ${
+                        !notif.read ? 'bg-blue-50/40' : ''
                       }`}
                     >
-                      <div className="p-2 rounded-lg bg-white border border-gray-200 shrink-0 self-start mt-0.5">
+                      <div className="p-2 rounded-sm bg-white border border-gray-200 shrink-0 self-start mt-0.5">
                         {getNotificationIcon(notif.type)}
                       </div>
                       <div className="flex-1 min-w-0">
@@ -236,13 +291,13 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu }) => {
                 )}
               </div>
 
-              <div className="p-2 border-t border-brand-border bg-[#F8FAF9] text-center">
+              <div className="p-2 border-t border-brand-border bg-[#F1F5F9] text-center">
                 <button
                   onClick={() => {
                     navigate('/ai-insights');
                     setShowNotifications(false);
                   }}
-                  className="text-xs font-semibold text-pharmagreen-700 hover:text-pharmagreen-800"
+                  className="text-xs font-semibold text-[#1D4ED8] hover:text-[#0F3D6E]"
                 >
                   View Restocking Recommendations →
                 </button>
@@ -251,14 +306,34 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenMobileMenu }) => {
           )}
         </div>
 
-        {/* Pharmacy Store & User Role Badge */}
-        <div className="hidden sm:block text-right pl-2 border-l border-gray-200">
-          <div className="text-xs font-bold text-gray-800 truncate max-w-[140px]">
-            {user?.pharmacyName || pharmacy?.name || 'MediSync'}
-          </div>
-          <div className="text-[10px] text-pharmagreen-700 font-semibold uppercase tracking-wider">
-            {user?.role || 'Pharmacist'} • Verified
-          </div>
+        {/* User Profile, Online Status & Logout (moved from bottom of sidebar) */}
+        <div className="hidden lg:flex items-center gap-2.5 pl-3 border-l border-white/20 shrink-0">
+          <button
+            type="button"
+            onClick={() => navigate('/profile')}
+            className="flex flex-col items-end leading-tight hover:opacity-90 transition-opacity"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white max-w-[140px]">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${isOnline ? 'bg-emerald-400' : 'bg-red-400 animate-pulse'}`}
+                title={isOnline ? 'Online' : 'Offline Mode'}
+              />
+              <span className="truncate">{user?.name || 'Dr. Pharmacist'}</span>
+            </div>
+            <div className="text-[10px] text-[#FCD34D] font-semibold uppercase tracking-wider mt-0.5 flex items-center gap-1">
+              {isOnline ? <Wifi className="w-2.5 h-2.5 text-emerald-300" /> : <WifiOff className="w-2.5 h-2.5 text-red-300" />}
+              <span>{user?.role || 'Pharmacist'}</span>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="Logout"
+            aria-label="Logout"
+            className="h-8 w-8 inline-flex items-center justify-center rounded-sm border border-white/20 bg-white/10 text-blue-100 hover:bg-red-600 hover:border-red-500 hover:text-white transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
         </div>
       </div>
     </header>

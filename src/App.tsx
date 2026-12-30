@@ -18,6 +18,10 @@ import { AddMedicinePage } from './pages/AddMedicinePage';
 import { MedicineDetailPage } from './pages/MedicineDetailPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { BillingPage } from './pages/BillingPage';
+import { AccountsPage } from './pages/AccountsPage';
+import { FinanceHubPage } from './pages/FinanceHubPage';
+import { StockOpsPage } from './pages/StockOpsPage';
+import { ReportsCenterPage } from './pages/ReportsCenterPage';
 import { ExpiryPage } from './pages/ExpiryPage';
 import { SuppliersPage } from './pages/SuppliersPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
@@ -125,6 +129,10 @@ export const App: React.FC = () => {
                 <Route path="inventory" element={<InventoryPage />} />
                 <Route path="purchases" element={<PurchasesPage />} />
                 <Route path="billing" element={<BillingPage />} />
+                <Route path="accounts" element={<AccountsPage />} />
+                <Route path="finance" element={<FinanceHubPage />} />
+                <Route path="stock-ops" element={<StockOpsPage />} />
+                <Route path="reports-center" element={<ReportsCenterPage />} />
                 <Route path="suppliers" element={<SuppliersPage />} />
                 <Route path="expiry" element={<ExpiryPage />} />
                 <Route path="analytics" element={<AnalyticsPage />} />

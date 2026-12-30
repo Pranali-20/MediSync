@@ -17,6 +17,7 @@ import {
   DEMO_BILLS,
   DEMO_SETTINGS,
 } from '../data/demoData';
+import { DistributorBillItem, cleanMedicineName } from '../utils/distributorBillParser';
 
 const DEFAULT_CLEAN_SETTINGS: PharmacySettings = {
   pharmacyName: 'My Pharmacy',
@@ -49,6 +50,7 @@ interface AppContextType {
   updateMedicine: (id: string, updates: Partial<Medicine>) => void;
   deleteMedicine: (id: string) => void;
   getMedicineById: (id: string) => Medicine | undefined;
+  inwardDistributorMedicines: (items: DistributorBillItem[]) => { addedCount: number; updatedCount: number };
 
   // Batch operations
   addBatch: (medicineId: string, batch: Omit<Batch, 'id' | 'medicineId' | 'medicineName'>) => void;
@@ -238,6 +240,161 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const getMedicineById = (id: string) => medicines.find((m) => m.id === id);
+
+  // Inward batch of medicines from distributor bill directly into inventory
+  const inwardDistributorMedicines = (items: DistributorBillItem[]): { addedCount: number; updatedCount: number } => {
+    if (!items || items.length === 0) return { addedCount: 0, updatedCount: 0 };
+
+    const currentYear = new Date().getFullYear();
+    let addedCount = 0;
+    let updatedCount = 0;
+
+    setMedicines((prevMeds) => {
+      const currentList = [...prevMeds];
+
+      items.forEach((item, idx) => {
+        const rawName = String(item.medicineName || '').trim();
+        const cleanName = cleanMedicineName(rawName) || rawName;
+        if (!cleanName || cleanName.length < 2) return;
+
+        const quantity = Math.max(1, Number(item.quantity) || 1);
+        const purchasePrice = Math.max(0.01, Number(item.purchasePrice) || 10);
+        const sellingPrice =
+          Number(item.sellingPrice || 0) > 0
+            ? Number(item.sellingPrice)
+            : Number((purchasePrice * 1.25).toFixed(2));
+        const batchNumber =
+          item.batchNumber && item.batchNumber.trim()
+            ? item.batchNumber.trim()
+            : `LOT-${currentYear}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const expiryDate =
+          item.expiryDate && item.expiryDate.trim()
+            ? item.expiryDate.trim()
+            : `${currentYear + 2}-12-31`;
+        const manufacturer = item.manufacturer || 'Authorized Distributor';
+
+        // Check if medicine already exists (case-insensitive name or generic match)
+        const existingIndex = currentList.findIndex(
+          (m) =>
+            m.name.trim().toLowerCase() === cleanName.toLowerCase() ||
+            (m.genericName && m.genericName.trim().toLowerCase() === cleanName.toLowerCase())
+        );
+
+        if (existingIndex >= 0) {
+          // Existing medicine: update stock & batches
+          const med = { ...currentList[existingIndex] };
+          const existingBatches = [...(med.batches || [])];
+          const batchIndex = existingBatches.findIndex(
+            (b) => b.batchNumber.trim().toLowerCase() === batchNumber.toLowerCase()
+          );
+
+          if (batchIndex >= 0) {
+            // Batch exists: increment quantity
+            existingBatches[batchIndex] = {
+              ...existingBatches[batchIndex],
+              quantity: existingBatches[batchIndex].quantity + quantity,
+              initialQuantity:
+                (existingBatches[batchIndex].initialQuantity || existingBatches[batchIndex].quantity) + quantity,
+              purchasePrice,
+              mrp: sellingPrice,
+              expiryDate: expiryDate || existingBatches[batchIndex].expiryDate,
+              status: getBatchExpiryStatus(expiryDate || existingBatches[batchIndex].expiryDate),
+            };
+          } else {
+            // Add new batch to existing medicine
+            const newBatch: Batch = {
+              id: `bat-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+              medicineId: med.id,
+              medicineName: med.name,
+              batchNumber,
+              expiryDate,
+              quantity,
+              initialQuantity: quantity,
+              purchasePrice,
+              mrp: sellingPrice,
+              status: getBatchExpiryStatus(expiryDate),
+              supplierName: manufacturer,
+            };
+            existingBatches.push(newBatch);
+          }
+
+          med.batches = existingBatches;
+          med.totalStock = existingBatches.reduce((sum, b) => sum + b.quantity, 0);
+          med.purchasePrice = purchasePrice;
+          med.sellingPrice = sellingPrice;
+          med.mrp = sellingPrice;
+          if (manufacturer && manufacturer !== 'Authorized Distributor') {
+            med.manufacturer = manufacturer;
+          }
+          med.updatedAt = new Date().toISOString();
+
+          currentList[existingIndex] = med;
+          updatedCount++;
+        } else {
+          // Create new medicine with initial batch
+          const newMedId = `med-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`;
+          const newBatch: Batch = {
+            id: `bat-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+            medicineId: newMedId,
+            medicineName: cleanName,
+            batchNumber,
+            expiryDate,
+            quantity,
+            initialQuantity: quantity,
+            purchasePrice,
+            mrp: sellingPrice,
+            status: getBatchExpiryStatus(expiryDate),
+            supplierName: manufacturer,
+          };
+
+          const newMed: Medicine = {
+            id: newMedId,
+            name: cleanName,
+            genericName: cleanName,
+            brand: '',
+            category: 'General',
+            manufacturer,
+            dosageForm: 'Tablet',
+            strength: '500mg',
+            unit: 'Strip',
+            packSize: 10,
+            totalStock: quantity,
+            minStockAlert: 20,
+            reorderQuantity: Math.max(50, quantity),
+            purchasePrice,
+            sellingPrice,
+            mrp: sellingPrice,
+            gstRate: 12,
+            location: 'General Stock',
+            requiresPrescription: false,
+            batches: [newBatch],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+
+          currentList.unshift(newMed);
+          addedCount++;
+        }
+      });
+
+      return currentList;
+    });
+
+    // Add In-App Notification
+    const newNotif: NotificationItem = {
+      id: `notif-${Date.now()}`,
+      type: 'stock',
+      title: 'Distributor Bill Inwarded',
+      message: `${items.length} medicine rows processed: ${addedCount} added, ${updatedCount} updated in inventory.`,
+      timestamp: 'Just now',
+      read: false,
+      link: '/inventory',
+      severity: 'info',
+    };
+    setNotifications((prev) => [newNotif, ...prev]);
+
+    return { addedCount, updatedCount };
+  };
 
   // Add Batch
   const addBatch = (medicineId: string, batchData: Omit<Batch, 'id' | 'medicineId' | 'medicineName'>) => {
@@ -491,6 +648,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateMedicine,
         deleteMedicine,
         getMedicineById,
+        inwardDistributorMedicines,
         addBatch,
         updateBatchStock,
         removeBatch,

@@ -137,10 +137,15 @@ const getMedicineByBarcode = async (req, res, next) => {
     });
 
     if (!medicine) {
-      // Check if barcode matches a batch directly
+      // Check if barcode or batch number matches a batch directly
+      const cleanCode = barcode.trim();
+      const escapedCode = cleanCode.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
       const batch = await Batch.findOne({
         pharmacy: req.pharmacyId,
-        barcode: barcode.trim(),
+        $or: [
+          { barcode: cleanCode },
+          { batchNumber: { $regex: `^${escapedCode}$`, $options: 'i' } },
+        ],
       }).populate('medicine');
 
       if (batch && batch.medicine) {
@@ -155,7 +160,7 @@ const getMedicineByBarcode = async (req, res, next) => {
         return successResponse(res, medObj);
       }
 
-      return errorResponse(res, 'No medicine found with barcode: ' + barcode, 404);
+      return errorResponse(res, 'No medicine found with barcode or batch number: ' + barcode, 404);
     }
 
     const batches = await Batch.find({

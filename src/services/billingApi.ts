@@ -16,10 +16,14 @@ export const billingApi = {
     customerName?: string;
     customerPhone?: string;
     doctorName?: string;
+    taxMode?: 'inclusive' | 'exclusive';
     items: Array<{
       medicineId: string;
       batchId?: string;
       quantity: number;
+      dispenseUnit?: 'STRIP' | 'TABLET';
+      packSize?: number;
+      looseQuantity?: number;
       unitPrice?: number;
       taxPercent?: number;
     }>;

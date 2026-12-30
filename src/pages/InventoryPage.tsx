@@ -17,6 +17,9 @@ import {
   Layers,
   ArrowUpRight,
   ArrowDownRight,
+  Upload,
+  FileText,
+  Loader2,
 } from 'lucide-react';
 import { StatCard } from '../components/common/StatCard';
 import { Button } from '../components/common/Button';
@@ -24,19 +27,39 @@ import { Card } from '../components/common/Card';
 import { Modal } from '../components/common/Modal';
 import { EmptyState } from '../components/common/EmptyState';
 import { useToast } from '../context/ToastContext';
+import { useApp } from '../context/AppContext';
 import { inventoryApi } from '../services/inventoryApi';
+import { purchaseApi } from '../services/purchaseApi';
+import { readDistributorBillFile, ImportedBillRow } from '../utils/billFileReader';
 import { Medicine, Batch, InventoryTransaction } from '../types';
 
 export const InventoryPage: React.FC = () => {
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const { medicines: localMedicines, inwardDistributorMedicines } = useApp();
 
   const [activeTab, setActiveTab] = useState<'inventory' | 'transactions'>('inventory');
-  const [inventoryList, setInventoryList] = useState<Medicine[]>([]);
+  const [apiInventoryList, setApiInventoryList] = useState<Medicine[]>([]);
   const [transactions, setTransactions] = useState<InventoryTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
+
+  // Direct PDF Bill Upload + Confirmation Modal State
+  const [billUploading, setBillUploading] = useState(false);
+  const [billProgress, setBillProgress] = useState('');
+  const [pendingBill, setPendingBill] = useState<{
+    fileName: string;
+    rows: Array<ImportedBillRow & { selected: boolean }>;
+  } | null>(null);
+  const [confirmingImport, setConfirmingImport] = useState(false);
+  const [lastImported, setLastImported] = useState<{
+    fileName: string;
+    addedCount: number;
+    updatedCount: number;
+    items: ImportedBillRow[];
+    syncedToServer: boolean;
+  } | null>(null);
 
   // Adjust Stock Modal State
   const [showAdjustModal, setShowAdjustModal] = useState(false);
@@ -56,10 +79,11 @@ export const InventoryPage: React.FC = () => {
         inventoryApi.getInventory({ status: statusFilter !== 'All' ? statusFilter : undefined }),
         inventoryApi.getTransactions({ limit: 100 }),
       ]);
-      setInventoryList(invRes || []);
+      setApiInventoryList(invRes || []);
       setTransactions(txRes?.data?.transactions || txRes?.transactions || []);
     } catch (err) {
-      console.error('Failed to load inventory data:', err);
+      console.warn('Inventory API offline, displaying local synced inventory:', err);
+      setApiInventoryList([]);
     } finally {
       setLoading(false);
     }
@@ -68,6 +92,154 @@ export const InventoryPage: React.FC = () => {
   useEffect(() => {
     fetchInventoryData();
   }, [statusFilter]);
+
+  // Seamlessly merge backend MongoDB inventory + local PDF-imported inventory so uploaded bills ALWAYS appear immediately
+  const inventoryList = useMemo<Medicine[]>(() => {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const normalizeLocal = (m: Medicine): Medicine => {
+      const batches = m.batches || [];
+      const expiredStock = batches
+        .filter((b) => new Date(b.expiryDate).getTime() < startOfToday.getTime())
+        .reduce((sum, b) => sum + Number(b.quantity || 0), 0);
+      const totalStock = Number(
+        m.totalStock ?? batches.reduce((sum, b) => sum + Number(b.quantity || 0), 0)
+      );
+      const usableStock = Math.max(0, totalStock - expiredStock);
+      return {
+        ...m,
+        totalStock,
+        expiredStock,
+        usableStock,
+      };
+    };
+
+    const byName = new Map<string, Medicine>();
+    apiInventoryList.forEach((m) => {
+      byName.set(m.name.trim().toLowerCase(), m);
+    });
+    localMedicines.forEach((lm) => {
+      const key = lm.name.trim().toLowerCase();
+      if (!byName.has(key)) {
+        byName.set(key, normalizeLocal(lm));
+      }
+    });
+
+    let merged = Array.from(byName.values());
+    if (statusFilter === 'Low') {
+      merged = merged.filter(
+        (m) => (m.usableStock ?? m.totalStock) > 0 && (m.usableStock ?? m.totalStock) <= (m.minStockAlert || 20)
+      );
+    } else if (statusFilter === 'Out of Stock') {
+      merged = merged.filter((m) => (m.totalStock || 0) === 0);
+    }
+    return merged;
+  }, [apiInventoryList, localMedicines, statusFilter]);
+
+  const handleDirectBillUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setBillUploading(true);
+    setFeedback(null);
+
+    try {
+      const readyItems = await readDistributorBillFile(file, setBillProgress);
+      // Do NOT add yet — show confirmation & review modal first!
+      setPendingBill({
+        fileName: file.name,
+        rows: readyItems.map((row) => ({ ...row, selected: true })),
+      });
+      showToast(
+        'Review Extracted Medicines',
+        `Found ${readyItems.length} medicine(s) in "${file.name}". Please confirm before adding to inventory.`,
+        'info'
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'Could not read medicines from the uploaded PDF/bill.';
+      setFeedback({ type: 'error', text: msg });
+      showToast('PDF Import Failed', msg, 'error');
+    } finally {
+      setBillUploading(false);
+      setBillProgress('');
+      event.target.value = '';
+    }
+  };
+
+  const handleConfirmPendingImport = async () => {
+    if (!pendingBill) return;
+    const selectedRows = pendingBill.rows
+      .filter((r) => r.selected && r.medicineName.trim())
+      .map(({ selected, ...rest }) => ({
+        ...rest,
+        medicineName: rest.medicineName.trim(),
+        quantity: Math.max(1, Number(rest.quantity) || 1),
+        purchasePrice: Math.max(0.01, Number(rest.purchasePrice) || 10),
+        sellingPrice: Math.max(0.01, Number(rest.sellingPrice) || Number(((rest.purchasePrice || 10) * 1.25).toFixed(2))),
+      }));
+
+    if (selectedRows.length === 0) {
+      showToast('No Medicines Selected', 'Select at least one medicine row to add, or click Cancel.', 'warning');
+      return;
+    }
+
+    setConfirmingImport(true);
+    try {
+      // 1. Add confirmed rows immediately to local inventory (AppContext + localStorage)
+      const localResult = inwardDistributorMedicines(selectedRows);
+
+      // 2. Also sync to MongoDB backend if server is reachable
+      let syncedToServer = false;
+      try {
+        await purchaseApi.importDistributorBill({
+          invoiceReference: pendingBill.fileName,
+          notes: `Confirmed & imported from Inventory via ${pendingBill.fileName}`,
+          items: selectedRows,
+        });
+        syncedToServer = true;
+      } catch (backendErr) {
+        console.warn('Backend sync skipped/offline (items saved locally in Inventory):', backendErr);
+      }
+
+      setLastImported({
+        fileName: pendingBill.fileName,
+        addedCount: localResult.addedCount,
+        updatedCount: localResult.updatedCount,
+        items: selectedRows,
+        syncedToServer,
+      });
+
+      const summary = `Confirmed! ${selectedRows.length} medicine(s) from "${pendingBill.fileName}" added to inventory (${localResult.addedCount} new, ${localResult.updatedCount} restocked).`;
+      setFeedback({ type: 'success', text: summary });
+      showToast('Added to Inventory', summary, 'success');
+      setPendingBill(null);
+      fetchInventoryData();
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to add medicines to inventory.';
+      setFeedback({ type: 'error', text: msg });
+      showToast('Import Error', msg, 'error');
+    } finally {
+      setConfirmingImport(false);
+    }
+  };
+
+  const handleCancelPendingImport = () => {
+    const fileName = pendingBill?.fileName;
+    setPendingBill(null);
+    if (fileName) {
+      showToast('Import Cancelled', `Skipped adding medicines from "${fileName}". Inventory unchanged.`, 'info');
+    }
+  };
+
+  const updatePendingRow = (index: number, patch: Partial<ImportedBillRow & { selected: boolean }>) => {
+    setPendingBill((prev) => {
+      if (!prev) return prev;
+      const rows = [...prev.rows];
+      rows[index] = { ...rows[index], ...patch };
+      return { ...prev, rows };
+    });
+  };
 
   const filteredMedicines = useMemo(() => {
     return inventoryList.filter((m) => {
@@ -157,7 +329,28 @@ export const InventoryPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <label
+            className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-sm border transition-colors cursor-pointer ${
+              billUploading
+                ? 'bg-blue-100 text-[#0F3D6E] border-blue-300 cursor-wait'
+                : 'bg-[#0F3D6E] text-white border-[#0B2A4A] hover:bg-[#1E40AF]'
+            }`}
+          >
+            <input
+              type="file"
+              accept=".pdf,.csv,image/*"
+              disabled={billUploading}
+              onChange={handleDirectBillUpload}
+              className="hidden"
+            />
+            {billUploading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Upload className="w-3.5 h-3.5 text-[#FCD34D]" />
+            )}
+            <span>{billUploading ? 'Reading Bill...' : 'Upload PDF Bill'}</span>
+          </label>
           <Button
             variant="outline"
             size="sm"
@@ -168,16 +361,97 @@ export const InventoryPage: React.FC = () => {
             Adjust Stock
           </Button>
           <Button
-            variant="primary"
+            variant="outline"
             size="sm"
             icon={<Plus className="w-4 h-4" />}
             onClick={() => navigate('/purchases')}
             className="text-xs"
           >
-            + Restock / Purchase
+            Purchase Orders
           </Button>
         </div>
       </div>
+
+      {/* TradePlus-Style Direct PDF Bill Auto-Import Drop Bar */}
+      <div className="bg-white border border-dashed border-[#6488B4] rounded-sm p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="p-2 rounded-sm bg-[#EFF6FF] border border-[#BFDBFE] text-[#0F3D6E] shrink-0">
+            <FileText className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-xs font-bold text-[#0F3D6E] uppercase tracking-wide">
+              Import Ordered Medicines from PDF Bill (With Confirmation)
+            </h2>
+            <p className="text-[11px] text-brand-muted mt-0.5">
+              Upload your distributor&apos;s PDF, photo, or CSV invoice. Medicines are extracted locally in your browser and shown for your confirmation before anything is added to inventory.
+            </p>
+            {billProgress && (
+              <div className="text-[11px] font-semibold text-[#1D4ED8] mt-1 flex items-center gap-1.5">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>{billProgress}</span>
+              </div>
+            )}
+          </div>
+        </div>
+        <label className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-sm bg-[#DBEAFE] border border-[#60A5FA] text-[#0F3D6E] hover:bg-[#BFDBFE] text-xs font-bold cursor-pointer whitespace-nowrap shrink-0">
+          <input
+            type="file"
+            accept=".pdf,.csv,image/*"
+            disabled={billUploading}
+            onChange={handleDirectBillUpload}
+            className="hidden"
+          />
+          <Upload className="w-3.5 h-3.5" />
+          <span>{billUploading ? 'Importing...' : 'Choose PDF / Photo / CSV'}</span>
+        </label>
+      </div>
+
+      {/* Last Auto-Imported Bill Summary */}
+      {lastImported && (
+        <div className="bg-emerald-50 border border-emerald-300 rounded-sm overflow-hidden">
+          <div className="px-3.5 py-2 bg-emerald-600 text-white flex items-center justify-between text-xs font-bold">
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              Auto-Added {lastImported.items.length} Medicine(s) from {lastImported.fileName}
+              {' '}({lastImported.addedCount} new, {lastImported.updatedCount} restocked)
+              {!lastImported.syncedToServer && (
+                <span className="ml-2 px-1.5 py-0.5 text-[10px] bg-amber-300 text-slate-900 rounded-sm">
+                  Saved Locally
+                </span>
+              )}
+            </span>
+            <button onClick={() => setLastImported(null)} className="hover:bg-white/20 p-0.5 rounded-sm">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="overflow-x-auto max-h-48">
+            <table className="w-full text-left text-[11px]">
+              <thead className="bg-emerald-100 text-emerald-900 font-bold border-b border-emerald-200">
+                <tr>
+                  <th className="px-3 py-1.5">Medicine</th>
+                  <th className="px-3 py-1.5">Batch</th>
+                  <th className="px-3 py-1.5">Expiry</th>
+                  <th className="px-3 py-1.5 text-right">Qty Added</th>
+                  <th className="px-3 py-1.5 text-right">Purchase Rate</th>
+                  <th className="px-3 py-1.5 text-right">MRP</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-emerald-100 bg-white">
+                {lastImported.items.map((it, i) => (
+                  <tr key={`${it.medicineName}-${it.batchNumber}-${i}`}>
+                    <td className="px-3 py-1.5 font-semibold text-slate-900">{it.medicineName}</td>
+                    <td className="px-3 py-1.5 font-mono text-slate-700">{it.batchNumber}</td>
+                    <td className="px-3 py-1.5 font-mono text-slate-700">{it.expiryDate}</td>
+                    <td className="px-3 py-1.5 text-right font-mono font-bold text-emerald-700">+{it.quantity}</td>
+                    <td className="px-3 py-1.5 text-right font-mono">₹{it.purchasePrice.toFixed(2)}</td>
+                    <td className="px-3 py-1.5 text-right font-mono font-bold">₹{it.sellingPrice.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div className={`p-3 rounded-lg border text-xs flex items-center justify-between ${feedback.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'}`}>
@@ -436,6 +710,152 @@ export const InventoryPage: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* CONFIRM PDF BILL IMPORT MODAL */}
+      <Modal
+        isOpen={!!pendingBill}
+        onClose={handleCancelPendingImport}
+        title="Confirm Adding Medicines to Inventory"
+        subtitle={
+          pendingBill
+            ? `Extracted ${pendingBill.rows.length} medicine(s) from "${pendingBill.fileName}". Review, edit, or uncheck items before confirming.`
+            : ''
+        }
+        maxWidth="4xl"
+      >
+        {pendingBill && (() => {
+          const selectedCount = pendingBill.rows.filter((r) => r.selected).length;
+          const allSelected = pendingBill.rows.length > 0 && selectedCount === pendingBill.rows.length;
+
+          return (
+            <div className="space-y-3 text-xs">
+              <div className="p-2.5 rounded-sm bg-[#EFF6FF] border border-[#BFDBFE] text-[#0F3D6E] flex items-center justify-between gap-2">
+                <span>
+                  <strong>Do you want to add these medicines to your inventory?</strong> Nothing will be changed until you click Confirm.
+                </span>
+                <span className="font-mono font-bold shrink-0">
+                  {selectedCount}/{pendingBill.rows.length} selected
+                </span>
+              </div>
+
+              <div className="overflow-x-auto max-h-[50vh] border border-[#B6C6D8] rounded-sm">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-[#E6EDF5] text-[#0F3D6E] font-bold sticky top-0 border-b border-[#9FB3C8]">
+                    <tr>
+                      <th className="px-2.5 py-2 w-8 text-center">
+                        <input
+                          type="checkbox"
+                          checked={allSelected}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setPendingBill((prev) =>
+                              prev ? { ...prev, rows: prev.rows.map((r) => ({ ...r, selected: checked })) } : prev
+                            );
+                          }}
+                        />
+                      </th>
+                      <th className="px-2 py-2">Medicine Name</th>
+                      <th className="px-2 py-2">Batch #</th>
+                      <th className="px-2 py-2">Expiry</th>
+                      <th className="px-2 py-2 text-right w-20">Qty</th>
+                      <th className="px-2 py-2 text-right w-24">Cost (₹)</th>
+                      <th className="px-2 py-2 text-right w-24">MRP (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 bg-white">
+                    {pendingBill.rows.map((row, idx) => (
+                      <tr key={idx} className={row.selected ? 'hover:bg-[#EFF6FF]' : 'bg-slate-50 opacity-55'}>
+                        <td className="px-2.5 py-1.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={row.selected}
+                            onChange={(e) => updatePendingRow(idx, { selected: e.target.checked })}
+                          />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <input
+                            type="text"
+                            value={row.medicineName}
+                            onChange={(e) => updatePendingRow(idx, { medicineName: e.target.value })}
+                            className="w-full min-w-[170px] border border-slate-300 rounded-sm px-2 py-1 font-semibold focus:outline-none focus:border-[#1D4ED8]"
+                          />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <input
+                            type="text"
+                            value={row.batchNumber}
+                            onChange={(e) => updatePendingRow(idx, { batchNumber: e.target.value })}
+                            className="w-28 border border-slate-300 rounded-sm px-2 py-1 font-mono focus:outline-none focus:border-[#1D4ED8]"
+                          />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <input
+                            type="text"
+                            value={row.expiryDate}
+                            onChange={(e) => updatePendingRow(idx, { expiryDate: e.target.value })}
+                            className="w-28 border border-slate-300 rounded-sm px-2 py-1 font-mono focus:outline-none focus:border-[#1D4ED8]"
+                          />
+                        </td>
+                        <td className="px-2 py-1.5 text-right">
+                          <input
+                            type="number"
+                            min={1}
+                            value={row.quantity}
+                            onChange={(e) => updatePendingRow(idx, { quantity: Number(e.target.value) })}
+                            className="w-16 text-right border border-slate-300 rounded-sm px-1.5 py-1 font-mono font-bold focus:outline-none focus:border-[#1D4ED8]"
+                          />
+                        </td>
+                        <td className="px-2 py-1.5 text-right">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0.01}
+                            value={row.purchasePrice}
+                            onChange={(e) => updatePendingRow(idx, { purchasePrice: Number(e.target.value) })}
+                            className="w-20 text-right border border-slate-300 rounded-sm px-1.5 py-1 font-mono focus:outline-none focus:border-[#1D4ED8]"
+                          />
+                        </td>
+                        <td className="px-2 py-1.5 text-right">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0.01}
+                            value={row.sellingPrice}
+                            onChange={(e) => updatePendingRow(idx, { sellingPrice: Number(e.target.value) })}
+                            className="w-20 text-right border border-slate-300 rounded-sm px-1.5 py-1 font-mono font-bold focus:outline-none focus:border-[#1D4ED8]"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleCancelPendingImport}
+                  disabled={confirmingImport}
+                >
+                  Cancel (Don&apos;t Add)
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={confirmingImport}
+                  disabled={selectedCount === 0}
+                  onClick={handleConfirmPendingImport}
+                >
+                  Yes, Add {selectedCount} Medicine{selectedCount === 1 ? '' : 's'} to Inventory
+                </Button>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
 
       {/* ADJUST STOCK MODAL */}
       {showAdjustModal && (

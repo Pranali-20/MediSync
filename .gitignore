@@ -36,3 +36,4 @@ lerna-debug.log*
 *.sw?
 Thumbs.db
 .tsupgrader/
+tsconfig.tsbuildinfo

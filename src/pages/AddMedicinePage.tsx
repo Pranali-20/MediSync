@@ -1,13 +1,15 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Save, Sparkles, Barcode } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate, useParams, useLocation } from 'react-router-dom';
+import { ArrowLeft, Save, Sparkles, Barcode, Upload, Camera, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Button } from '../components/common/Button';
 import { Card } from '../components/common/Card';
+import { extractBatchInfoFromImage, parseMedicineBatchText } from '../utils/medicineBatchParser';
 
 export const AddMedicinePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const routerLocation = useLocation();
   const { addMedicine, updateMedicine, getMedicineById, suppliers } = useApp();
 
   const isEditMode = Boolean(id);
@@ -27,6 +29,11 @@ export const AddMedicinePage: React.FC = () => {
   const [expDate, setExpDate] = useState('2028-03-31');
   const [barcode, setBarcode] = useState('');
 
+  // OCR Batch Extraction State
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrMessage, setOcrMessage] = useState('');
+  const stripInputRef = useRef<HTMLInputElement | null>(null);
+
   // Pricing & Stock
   const [mrp, setMrp] = useState('30.00');
   const [purchasePrice, setPurchasePrice] = useState('18.00');
@@ -35,7 +42,7 @@ export const AddMedicinePage: React.FC = () => {
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id || 'sup-1');
   const [location, setLocation] = useState('Rack A - Shelf 1');
 
-  // Load existing medicine if in edit mode
+  // Load existing medicine if in edit mode or prefill from scanner navigation
   useEffect(() => {
     if (isEditMode && id) {
       const existing = getMedicineById(id);
@@ -53,11 +60,63 @@ export const AddMedicinePage: React.FC = () => {
         setLocation(existing.location);
       }
     } else {
-      // Auto-generate sample batch number
-      setBatchNumber(`BAT-${Math.floor(1000 + Math.random() * 9000)}`);
+      // Check if routed with prefilled batch data from Scanner
+      const state = routerLocation.state as any;
+      if (state?.batchNumber) {
+        setBatchNumber(state.batchNumber);
+      } else {
+        setBatchNumber(`BAT-${Math.floor(1000 + Math.random() * 9000)}`);
+      }
+
+      if (state?.expDate) setExpDate(state.expDate);
+      if (state?.mfgDate) setMfgDate(state.mfgDate);
+      if (state?.mrp) setMrp(state.mrp);
+      if (state?.name) setName(state.name);
+
       setBarcode(`890${Math.floor(100000000 + Math.random() * 900000000)}`);
     }
-  }, [id, isEditMode, getMedicineById, suppliers]);
+  }, [id, isEditMode, getMedicineById, suppliers, routerLocation.state]);
+
+  const handleStripFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      setOcrLoading(true);
+      setOcrMessage('Reading blister strip image...');
+      const parsed = await extractBatchInfoFromImage(file, (msg) => setOcrMessage(msg));
+
+      if (parsed.batchNumber) setBatchNumber(parsed.batchNumber);
+      if (parsed.manufacturingDate) setMfgDate(parsed.manufacturingDate);
+      if (parsed.expiryDate) setExpDate(parsed.expiryDate);
+      if (parsed.mrp) setMrp(String(parsed.mrp));
+      setOcrMessage(`Successfully extracted Batch: ${parsed.batchNumber || 'N/A'}`);
+    } catch (err: any) {
+      setOcrMessage('Failed to read text from strip. Try manual entry.');
+    } finally {
+      setOcrLoading(false);
+      if (stripInputRef.current) stripInputRef.current.value = '';
+    }
+  };
+
+  const handleLoadSampleStrip = () => {
+    setOcrLoading(true);
+    setOcrMessage('Loading sample strip S23-012...');
+    setTimeout(() => {
+      const demo = parseMedicineBatchText(`
+        B.No. S23-012
+        MFG. 07/2023 EXP. 12/2025
+        M.R.P. Rs. 30.00 / 10 TABS.
+        INCL. OF ALL TAXES
+      `);
+      if (demo.batchNumber) setBatchNumber(demo.batchNumber);
+      if (demo.manufacturingDate) setMfgDate(demo.manufacturingDate);
+      if (demo.expiryDate) setExpDate(demo.expiryDate);
+      if (demo.mrp) setMrp(String(demo.mrp));
+      setOcrLoading(false);
+      setOcrMessage('Autofilled from sample blister strip (B.No. S23-012)!');
+    }, 400);
+  };
 
   const handleGenerateBarcode = () => {
     setBarcode(`890${Math.floor(100000000 + Math.random() * 900000000)}`);
@@ -275,6 +334,55 @@ export const AddMedicinePage: React.FC = () => {
         {/* Section 2: Initial Batch Details (Shown for new items) */}
         {!isEditMode && (
           <Card title="2. Initial Batch Information" subtitle="First lot registration for FEFO tracking">
+            {/* Quick Strip OCR Autofill Bar */}
+            <div className="mb-4 p-3 bg-amber-50/80 border border-amber-200 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs font-bold text-gray-900">
+                    No barcode on package? Scan Blister Strip or Box
+                  </div>
+                  <div className="text-[11px] text-brand-muted">
+                    {ocrMessage || 'Upload a photo of the medicine strip to auto-fill Batch, Mfg Date, Expiry & MRP'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  type="file"
+                  ref={stripInputRef}
+                  accept="image/*"
+                  onChange={handleStripFileUpload}
+                  className="hidden"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  icon={<Upload className="w-3.5 h-3.5" />}
+                  loading={ocrLoading}
+                  onClick={() => stripInputRef.current?.click()}
+                  className="bg-white text-xs"
+                >
+                  Upload Strip Photo
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  icon={<Sparkles className="w-3.5 h-3.5 text-amber-600" />}
+                  loading={ocrLoading}
+                  onClick={handleLoadSampleStrip}
+                  className="text-xs"
+                >
+                  Sample (S23-012)
+                </Button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
